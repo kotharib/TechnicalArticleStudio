@@ -1,0 +1,14 @@
+fastapi>=0.110.0
+uvicorn[standard]>=0.23.0
+langchain>=0.1.0
+langchain-openai>=0.1.0
+langchain-community>=0.1.0
+openai>=1.0.0
+python-dotenv>=1.0.0
+pydantic>=2.8.0
+chromadb>=0.3.29
+requests>=2.31.0
+pypdf>=3.17.0
+python-docx>=1.1.0
+openpyxl>=3.1.2
+python-multipart>=0.0.9
