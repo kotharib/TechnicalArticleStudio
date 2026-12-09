@@ -1,0 +1,76 @@
+name: technical-content-studio
+x-backend: &backend
+  build:
+    context: .
+    dockerfile: studio-api/Dockerfile
+  env_file: .studio.env
+  environment:
+    STUDIO_MODE: production
+    STUDIO_DATABASE_URL: postgresql+psycopg://studio:${STUDIO_POSTGRES_PASSWORD:?Set STUDIO_POSTGRES_PASSWORD}@postgres:5432/studio
+    STUDIO_REDIS_URL: redis://redis:6379/0
+    STUDIO_QDRANT_URL: http://qdrant:6333
+    STUDIO_OLLAMA_URL: ${STUDIO_OLLAMA_URL:-http://host.docker.internal:11434}
+  extra_hosts:
+    - host.docker.internal:host-gateway
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+    qdrant: { condition: service_started }
+  restart: unless-stopped
+services:
+  web:
+    build: ./studio
+    ports: ["127.0.0.1:3000:3000"]
+    environment:
+      STUDIO_MODE: production
+      STUDIO_API_URL: http://api:8000
+      STUDIO_API_KEY: ${STUDIO_API_KEY:?Set STUDIO_API_KEY}
+      STUDIO_SSO_ORIGIN: ${STUDIO_SSO_ORIGIN:?Set STUDIO_SSO_ORIGIN}
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
+  api:
+    <<: *backend
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+  worker:
+    <<: *backend
+    command: ["celery", "-A", "worker.celery", "worker", "--loglevel=INFO", "--concurrency=2"]
+    depends_on:
+      api: { condition: service_healthy }
+  scheduler:
+    <<: *backend
+    command: ["celery", "-A", "worker.celery", "beat", "--loglevel=INFO", "--schedule=/tmp/studio-beat"]
+    depends_on:
+      api: { condition: service_healthy }
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: studio
+      POSTGRES_USER: studio
+      POSTGRES_PASSWORD: ${STUDIO_POSTGRES_PASSWORD:?Set STUDIO_POSTGRES_PASSWORD}
+    volumes: ["postgres:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U studio -d studio"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: ["redis:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  qdrant:
+    image: qdrant/qdrant:v1.16.3
+    volumes: ["qdrant:/qdrant/storage"]
+volumes:
+  postgres:
+  redis:
+  qdrant:

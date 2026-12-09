@@ -1,0 +1,9 @@
+**
+!studio-api/
+!studio-api/*.py
+!studio-api/requirements*.txt
+!studio-api/agents/
+!studio-api/agents/*.py
+!backend/
+!backend/agents/
+!backend/agents/visual_content_agent.py

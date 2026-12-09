@@ -1,0 +1,58 @@
+name: Technical Content Studio
+on:
+  push:
+  pull_request:
+
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: studio
+          POSTGRES_PASSWORD: studio-ci
+          POSTGRES_DB: studio
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U studio -d studio"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+      qdrant:
+        image: qdrant/qdrant:v1.16.3
+        ports: ["6333:6333"]
+    env:
+      STUDIO_TEST_DATABASE_URL: postgresql+psycopg://studio:studio-ci@127.0.0.1:5432/studio
+      STUDIO_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+      STUDIO_TEST_QDRANT_URL: http://127.0.0.1:6333
+    defaults:
+      run:
+        working-directory: studio-api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: 'studio-api/requirements*.txt'
+      - run: python -m pip install -r requirements-crawl.txt
+      - run: python -m pytest -q
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: studio
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: studio/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build

@@ -222,3 +222,27 @@ __marimo__/
 
 *.db
 /frontend/node_modules
+
+# Local Studio credentials, data, and build artifacts
+.env.*
+!.env.example
+*.sqlite3*
+*.sqlite
+*.db-*
+node_modules/
+.next/
+*.tsbuildinfo
+/.github-checkin-*/
+/backend/chromadb/
+studio-api/.venv/
+studio-api/*.sqlite3*
+studio-api/**/__pycache__/
+studio-api/.pytest_cache/
+studio/node_modules/
+studio/.next/
+studio/*.tsbuildinfo
+studio/next-env.d.ts
+.studio.env
+.studio-publishing-key
+.studio-api-key
+.kilo/**

@@ -1,99 +1,151 @@
-# ArticleGenerator
+# Technical Content Studio
 
-A production-ready AI article generation agent using LangChain, FastAPI, and React.
+An editorial workspace for technical research, Markdown drafting, evidence review, channel copy, publishing, and engagement feedback. The Next.js frontend talks to FastAPI through a same-origin proxy. LangGraph, built on LangChain, runs the editorial workflow and drafts long articles section by section.
 
-## Backend (Python/FastAPI)
+## Local development
 
-1. Navigate to backend directory:
-   ```powershell
-   cd backend
-   ```
+Start Ollama and ensure the configured model is installed. Run these in separate terminals with Python 3.12+ and Node.js 20.9+:
 
-2. Create a `.env` file with your OpenAI API key:
-   ```powershell
-   # Create .env file
-   # OPENAI_API_KEY=your-key-here
-   ```
-
-3. Install dependencies:
-   ```powershell
-   pip install -r requirements.txt
-   ```
-
-4. Start the API server:
-   ```powershell
-   uvicorn main:app --reload
-   ```
-   The API will be available at `http://localhost:8000` (or the next available port if 8000 is in use)
-
-### Optional retrieval setup
-- Set `CHROMA_PERSIST_DIR` to a local directory for Chroma vector persistence
-- Set `USE_TAVILY=true`, `TAVILY_BASE_URL`, and `TAVILY_API_KEY` to enable Tavily retrieval
-- Use `POST /ingest` to add documents to the retrieval store before generating articles
-
-## Frontend (React/Node.js)
-
-**Important:** Run these commands from the `frontend` directory, NOT from the backend!
-
-1. Navigate to frontend directory (from project root):
-   ```powershell
-   cd frontend
-   ```
-
-2. Install dependencies:
-   ```powershell
-   npm install
-   ```
-
-3. Start the development server:
-   ```powershell
-   npm start
-   ```
-   The UI will be available at `http://localhost:3000`
-
-## Quick Start
-
-To run the complete application, you need two terminal windows:
-
-**Terminal 1 (Backend):**
 ```powershell
-cd backend
-# Recommended: run from the backend folder (default port 8000)
-# If port 8000 is occupied, specify a port using `--port`.
-uvicorn main:app --reload --port 8000
-# Alternative (run from project root without changing directories):
-# uvicorn backend.main:app --reload --port 8000
-
-### Quick cleanup (if you see port conflicts)
-```powershell
-# Find processes listening on port 8000 (Windows)
-netstat -ano | findstr :8000
-# Kill a hung process (replace <PID> with the process id from netstat)
-Stop-Process -Id <PID> -Force
-```
+cd studio-api
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+if (-not (Test-Path ..\.studio-api-key)) {
+    .\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(32))" |
+        Set-Content ..\.studio-api-key -Encoding ascii
+}
+$env:STUDIO_API_KEY = (Get-Content ..\.studio-api-key -Raw).Trim()
+.\.venv\Scripts\python.exe -m uvicorn app:app --port 8000
 ```
 
-**Terminal 2 (Frontend):**
 ```powershell
-cd frontend
-npm start
+cd studio
+$env:STUDIO_API_KEY = (Get-Content ..\.studio-api-key -Raw).Trim()
+npm.cmd ci
+npm.cmd run dev
 ```
 
-Then open your browser to `http://localhost:3000`
+Open `http://localhost:3001`. API documentation is at `http://127.0.0.1:8000/docs`. Local mode uses SQLite and a single in-process worker. Set `STUDIO_MODEL` to choose an installed Ollama model; the default is `gemma4:e4b`. Set `BRAVE_SEARCH_API_KEY` for topic-specific discovery, or provide authoritative reference URLs on a run. Keep local mode on loopback.
 
-## Functionality
+To enable Crawl4AI locally, install `requirements-crawl.txt` instead of `requirements.txt`. The container includes Crawl4AI. Extraction runs on downloaded, allowlisted HTML with Trafilatura and BeautifulSoup as fallbacks.
 
-- Description input
-- Domain selector
-- Professional / Creative mode
-- Platform selector
-- Include code examples checkbox
-- Article preview and draft save
-- Ethics and evaluation status
-- Regenerate support
-- Knowledge Base tab for document ingestion and management
-- Retrieval-augmented generation (RAG) for accurate articles
+## Production services
 
-## Notes
+Create `.studio.env` from `.studio.env.example`. Set a randomly generated internal API key of at least 32 characters, a URL-safe PostgreSQL password, the HTTPS Studio origin, and your identity provider credentials. With Docker and Ollama available, run:
 
-This implementation uses a structured LangChain prompt design with separate chains for article generation, ethics review, and evaluation. The system supports RAG via Chroma vector store and optional Tavily web retrieval for grounding articles in indexed knowledge.
+```powershell
+docker compose --env-file .studio.env up --build
+```
+
+Expose the web container at the configured HTTPS origin. Compose runs PostgreSQL, Redis, Qdrant, FastAPI, Next.js, a Celery worker, and a scheduler. Qdrant namespaces include the embedding model and vector size.
+
+Production requires SSO. Use the same database, queue, vector, and publishing settings for the API, worker, and scheduler.
+
+For Azure, build and push both images, provision a Container Apps environment and PostgreSQL, Redis, Qdrant, and Ollama endpoints, then supply endpoints and secrets to `infra/container-apps.bicep`. The API uses internal ingress. Configure `APPLICATIONINSIGHTS_CONNECTION_STRING` or `OTEL_EXPORTER_OTLP_ENDPOINT` for telemetry. Validate the template with your Azure configuration before deployment.
+
+## Single sign-on and roles
+
+See the [Administration and provider setup guide](docs/administration-and-provider-setup.md) for step-by-step instructions on finding credentials in LinkedIn and other provider portals and entering them in Studio.
+
+Open **Administration → Authentication & Providers** to configure the registry. Provider names, enabled state, OAuth client IDs, write-only client secrets, callback URLs, scopes, endpoint URLs, and publishing policies are saved in the database. Changes apply on the next request. **Add OAuth2** and **Add OIDC** register custom sign-in providers. For OIDC, enter the issuer and JWKS URL. For OAuth2, enter a user info endpoint and its stable subject claim. Provider endpoints use public HTTPS, and each callback must match the displayed Studio origin and provider route.
+
+Use **Feature flags** to control sign-in, new account connections, direct publishing, scheduling, and analytics updates. In local mode, configure a provider, open **Settings → Sign in with SSO** and sign in once, then sign out. The local **Settings → User roles** panel can appoint the first SSO Admin. Sign back in as that Admin before enabling **Require sign-in**. Existing articles stay in the local workspace. Production requires SSO from startup.
+
+Keep `STUDIO_PROVIDER_KEY` in the server secret store, or let the API use the existing `STUDIO_PUBLISHING_KEY`. Both values are Fernet keys. Give the API and workers the same keys. Stored client secrets are write-only in Administration. Rotating an OAuth client secret in Administration takes effect without restarting. Changing a connection’s trust endpoints or client ID can require reauthorization.
+
+Set `STUDIO_SSO_ORIGIN` to the exact external HTTPS origin. Use the same randomly generated `STUDIO_API_KEY` on the backend and frontend. For a fresh production deployment, the backend settings below can bootstrap the first identity provider. Administration settings take precedence once saved. The callback URL is on the frontend.
+
+| Provider | Backend settings | Callback path |
+| --- | --- | --- |
+| Microsoft Entra ID | `STUDIO_SSO_ENTRA_TENANT_ID`, `STUDIO_SSO_ENTRA_CLIENT_ID`, `STUDIO_SSO_ENTRA_CLIENT_SECRET` | `/api/studio/auth/entra/callback` |
+| Google | `STUDIO_SSO_GOOGLE_CLIENT_ID`, `STUDIO_SSO_GOOGLE_CLIENT_SECRET` | `/api/studio/auth/google/callback` |
+| GitHub | `STUDIO_SSO_GITHUB_CLIENT_ID`, `STUDIO_SSO_GITHUB_CLIENT_SECRET` | `/api/studio/auth/github/callback` |
+
+Register a web application for each provider you enable. Entra sign-in is restricted to the configured directory. Entra and Google use OpenID Connect. GitHub uses its OAuth App web flow. Each new user starts as a Reader.
+
+To bootstrap the first administrator, sign in and copy the **Workspace ID** from **Settings → Your account**. From the backend environment, run `python -m studio_auth --user-id WORKSPACE_ID --role Admin`. Use the Studio backend's Python virtual environment in local development. The administrator can then assign roles under **Settings → User roles**. Updated permissions apply on the next request.
+
+| Role | Permissions within the user’s workspace |
+| --- | --- |
+| Reader | Read articles, assets, publication history, and analytics. |
+| Author | Reader permissions plus article generation and publication drafts. |
+| Editor | Author permissions plus editorial approval and change requests. |
+| Publisher | Editor permissions plus account connections, publishing, scheduling, and analytics updates. |
+| Admin | Publisher permissions plus user role management. |
+
+Each provider identity owns a separate workspace. Existing single-user data stays in the local workspace. Media intentionally released for an approved external publication remains accessible to that destination.
+
+## Editorial workflow
+
+New articles default to **Technical Storytelling**. Choose an audience, writing style, and teaching preferences in **New article**, or save workspace defaults under **Settings → Author preferences**. Use **Article Studio** to edit Markdown and **Article Library** to clone, archive, restore, or move articles to the Recycle Bin.
+
+The **Indian Technical Storytelling Engine** guides new drafts and reviews edited articles. It uses original scenarios grounded in Indian work or everyday life, with short paragraphs, bold insights, worked examples, and takeaways. In **Article Studio → Editorial review**, expand **Indian storytelling findings** to see what needs revision. A failing review keeps the draft editable and blocks approval, scheduling, and publishing. After a revision, select **Run quality check** to review it again.
+
+Article Studio formats section summaries, examples, and key insights as portable Markdown callouts and places a branded hero, supporting visuals, an architecture diagram, and a closing graphic along the article. Every generated article passes through **Humanization** before editorial review and delivery. The **Reader experience review** includes humanization, beginner friendliness, and overall experience scores.
+
+Select **Improve Article** to choose targeted changes, including storytelling, humor, structure, and visual flow. The preview shows the current step, progress, and an estimated time remaining once model work has been measured. Compare the proposed quality scores with the previous review when scores are available. Use **Apply revision** after reviewing the preview.
+
+In **Article Studio → Article Copilot**, choose the whole article, a section, or a paragraph and enter an editing instruction. Copilot previews edits after checking protected Markdown, citations, and technical claims. Applying a preview creates a version and makes the applied request available to later Copilot requests. **Version history** shows saved text and line-by-line comparisons. Restoring an earlier version, including through **Roll back last change**, creates a new current version.
+
+Use **Article outline** to expand or collapse sections and reorder them by dragging or using **Move up** and **Move down**. Copilot can also restructure Markdown from natural-language requests, generate branded visual assets, and prepare a LinkedIn draft. **Version history → Audit history** shows recorded article and publishing events.
+
+Scheduling and delivery require humanization and an **Overall Experience Score of 90 or higher for the current revision**. Applying an edit or restoring a version clears its publishing review. Run **Run quality check** in Article Studio to assess the updated draft.
+
+Enable **World Class Content Mode** in Administration or on a new article to require a passing quality check, a rendered diagram, and editorial approval before delivery. Editing an article clears its previous approval. **Analytics Center** shows Studio reading activity alongside engagement reported by publishing destinations.
+
+Open **Idea Center** for daily rankings, source-based opportunities, the technology radar, bookmarks, and idea performance. **AI suggested topics** discovers current signals from the configured sources. **Hybrid discovery** ranks ideas around your query. **Use my own topic** opens the existing article form. Starting an article from an idea preserves its identity for engagement reporting.
+
+**Idea Center > Thought Leadership** analyzes existing ideas using trend evidence and collected editorial research. If Qdrant is configured, it also searches the workspace knowledge index and indexes the resulting opportunities under the `thought_leadership` collection prefix. Choose a focus topic or inspect the leading ideas, overlooked problems, counterarguments, architecture shifts, radar, and 3-, 6-, 12-, and 24-month scenarios. Forecast confidence is a heuristic evidence score, not a calibrated probability. A gap is unknown if there is no comparable editorial sample. **Generate article** hands the topic and allowed source URLs to the existing editorial workflow. Recorded publication metrics feed back into later scoring.
+
+Public feeds, GitHub release feeds and repository search, Dev.to, and Stack Overflow work without a search key. `BRAVE_SEARCH_API_KEY` enables indexed discovery across the other configured sources, including publicly indexed LinkedIn pages. `STUDIO_IDEATION_MODEL` optionally requests model-assisted educational angles from a local Ollama model. The agent still ranks ideas from source evidence when the model is unavailable. Trend and LinkedIn scores are estimates. An editorial gap refers to the sampled articles, and unavailable sources appear in the discovery report. Daily rankings refresh on the first Idea Center visit of the UTC day in local mode and through Celery Beat in production.
+
+- Choose a domain, profile, output length, and channels. Custom profiles accept a text or Markdown sample. Inferred profiles appear in Style Library and can be reused on later runs. Their embeddings are indexed when Qdrant is enabled.
+- Track background generation in **Article Studio**. The progress panel shows the current phase and section, saved checkpoints, and an estimated time remaining after writing begins. If a run pauses, choose **Resume generation** to continue from the last saved paragraph or phase.
+- Runs support up to 12,000 words. Longer drafts use subsections and paragraph groups. Each section is reviewed independently. The per-request token budget defaults to 1,000 and can be configured with STUDIO_ARTICLE_OUTPUT_BUDGET.
+- Attach up to four reference files per article, up to 5 MB each. Supported formats are text-based PDF, DOCX, XLSX, Markdown, TXT, CSV, TSV, and JSON. Uploads can be combined with URLs or used alone. The studio saves extracted text with that article run and lists it in the source map. Large documents are excerpted, Excel formulas are read from saved values, and scanned PDFs require OCR before uploading.
+- Search the Knowledge Base by keyword. Choose a domain to use Qdrant hybrid search when configured. Research Center uses the configured search provider for recent results and otherwise shows a curated domain reference.
+- Review evidence, flagged claims, citation coverage, SEO metadata, and channel copy. Quality scores are model estimates. Review citations before publication.
+- Open **Publishing Hub** and select a completed article. Prepare editable copy for each platform, save a draft, schedule it, or approve immediate delivery. **Repurpose for multiple platforms** creates local drafts in one step. Review and edit them from the publishing queue. The studio uses generated channel copy where available and derives platform-specific copy from the article otherwise.
+- New drafts automatically receive a hero and five platform graphics. The writer places supporting and architecture illustrations according to the article length and section headings. Thought Leadership runs add trend, scenario, radar, shift, and summary graphics. Select **LinkedIn Carousel** or choose an article over 5,000 words to create a seven-slide carousel. **Visual assets** and **LinkedIn Studio** provide SVG and PNG downloads. Visuals are rendered locally from the article outline and synthesized concepts.
+- Set `STUDIO_BRAND_THEME` to `dark` or `light`, `STUDIO_BRAND_PRIMARY` and `STUDIO_BRAND_SECONDARY` to hex colors, `STUDIO_BRAND_TYPOGRAPHY` to `sans`, `serif`, or `mono`, and `STUDIO_BRAND_STYLE` to `editorial`, `blueprint`, or `minimal` in the worker environment. With Qdrant configured, use the **Visual library** in Article Studio to find related workspace assets.
+- Read rendered diagrams in the article. SVG is preferred and PNG is available as a fallback. Unsupported or failed diagrams show “Diagram temporarily unavailable.” Raw source is private and only accessible through **View Source** after entering a separate `STUDIO_DIAGRAM_EDITOR_KEY` (at least 16 characters).
+- Export Markdown or save a platform draft. Embedded Markdown images reference the studio when exported. LinkedIn, WordPress, and legacy Medium publishing upload rendered PNG files. Dev.to, Hashnode, and Ghost use approved PNGs at the studio’s public HTTPS origin. Set `STUDIO_PUBLIC_MEDIA_BASE_URL` on the backend and publisher worker. External publication requires explicit approval. Local schedules run while the API is open. Production schedules use Celery Beat.
+- Configure each publishing account through server-side environment variables. LinkedIn posts attach the generated LinkedIn image when present. LinkedIn articles and carousels are exportable. WordPress uses the generated featured image and uploads inline media. Medium direct delivery needs a working legacy integration token. Dev.to and Hashnode use approved PNGs at the studio's public HTTPS origin, configured with `STUDIO_PUBLIC_MEDIA_BASE_URL` or `STUDIO_PUBLIC_DIAGRAM_BASE_URL`.
+- Record metrics from published posts in Analytics Center. The outline agent can use previously observed headlines, hooks, profiles, and publishing times as editorial input. Engagement is stored with the publication and indexed in Qdrant when enabled.
+
+## Publishing account setup
+
+Keep one Fernet key in the API and all publishing workers. Treat the key as a secret and keep it separate from the database. In local development, an ignored file can supply it across restarts. Run these commands from the repository root before starting the backend in the same shell.
+
+```powershell
+if (-not (Test-Path .studio-publishing-key)) {
+    .\studio-api\.venv\Scripts\python.exe -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())" |
+        Set-Content .studio-publishing-key -Encoding ascii
+}
+$env:STUDIO_PUBLISHING_KEY = (Get-Content .studio-publishing-key -Raw).Trim()
+```
+
+| Platform | Connection in the Hub |
+| --- | --- |
+| LinkedIn | OAuth with Sign In with LinkedIn using OpenID Connect and Share on LinkedIn. Set the OAuth client ID, secret, and LinkedIn API version. LinkedIn issues refresh tokens only for eligible apps. |
+| X | OAuth 2.0 with PKCE and write access. Set the OAuth client ID and secret. |
+| Facebook Pages | Facebook Login with Page permissions and the Page ID. Set the OAuth client ID, secret, and Graph API version. |
+| Threads | Threads OAuth. Set the OAuth client ID and secret and grant publishing and insights permissions. |
+| Dev.to, Hashnode | A Dev.to API key or a Hashnode personal access token and publication ID. |
+| WordPress | WordPress.com OAuth, or a self-hosted WordPress application password. Configure the OAuth app in Administration. |
+| Ghost | A Ghost Admin API key. For Ghost and self-hosted WordPress, add approved site hostnames to `STUDIO_PUBLISHING_SITE_HOSTS`. |
+| Bluesky | A Bluesky-hosted account and app password. |
+| Medium | Existing legacy OAuth client credentials or an existing integration token. Medium does not onboard new API integrations. |
+| Substack | Markdown export for the Substack editor. |
+
+For publishing OAuth, set `STUDIO_PUBLISHING_ORIGIN` to the origin the browser uses. Register the exact callback `<origin>/api/studio/connections/<platform>/callback`, with the slug `linkedin`, `wordpress`, `x`, `facebook`, or `threads`. Use HTTPS in production. Provider permissions still apply. SSO uses per-user connections. Environment-based publishing credentials remain available in local single-user mode.
+
+On the **Analytics** tab, sync available metrics for Dev.to, X, Facebook Pages, Threads, and Bluesky. Enter dashboard metrics manually on the other platforms. The studio calculates CTR when impressions and click-throughs are available. Recorded performance feeds the existing ideation, thought leadership, and editorial learning workflows.
+
+## Verification
+
+Run `.\.venv\Scripts\python.exe -m pytest` in `studio-api` and `npm.cmd run build` in `studio`. The API tests cover extraction, tenant filtering, the editorial workflow, publication approval, duplicate protection, and engagement recording with controlled external services.
+
+The CI workflow also runs service tests against PostgreSQL, Redis, and Qdrant. For a local service test run, set `STUDIO_TEST_DATABASE_URL`, `STUDIO_TEST_REDIS_URL`, or `STUDIO_TEST_QDRANT_URL` to disposable test services. The tests add fixture data.
+
+Data files from the former generator are outside the studio runtime and can be migrated explicitly.
