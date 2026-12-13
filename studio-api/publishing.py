@@ -12,6 +12,7 @@ from sqlalchemy import JSON, Column, DateTime, String, Table, UniqueConstraint, 
 import store
 import studio_auth
 import vectors
+import section_diagrams
 import diagram_rendering as diagrams
 import publishing_accounts as accounts
 import provider_registry as registry
@@ -147,6 +148,8 @@ def check_article(connection, tenant, identifier, delivering=False):
         from agents.educational_editorial import WorldClassEditorialAgent
 
         result = article["result"] or {}
+        if section_diagrams.missing(result,article["input"].get("diagram_settings",{}),tenant,identifier):
+            raise accounts.ConnectionError("Resolve missing section diagrams before delivery.")
         if not (result.get("humanization") or {}).get("completed"):
             raise accounts.ConnectionError("Complete humanization and editorial review before delivery.")
         review = result.get("review") or {}

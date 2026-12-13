@@ -28,6 +28,9 @@ import reader_engagement
 import reader_experience
 import publishing_accounts
 import provider_registry as registry
+import section_diagrams
+import article_improvement
+import diagram_studio
 import diagram_rendering
 import references
 import research
@@ -66,6 +69,7 @@ async def lifespan(app):
     if not redis:
         recover_interrupted_articles()
         store.fail_interrupted_local_jobs()
+        article_improvement.recover_local()
         ideation_agent.recover_local_runs()
         thought_leadership_engine.recover_local()
         publishing.recover_local_publications()
@@ -225,7 +229,7 @@ class ProviderRequest(BaseModel):
 @app.get("/v1/admin/providers")
 def admin_list_providers(user: SignedIn):
     require(user,"admin")
-    return {"providers":registry.list_definitions(),"flags":registry.active_flags(),
+    return {"improvement_settings":article_improvement.settings(),"diagram_settings":section_diagrams.settings(),"providers":registry.list_definitions(),"flags":registry.active_flags(),
             "auth_origin":studio_auth.origin(),"publishing_origin":publishing_accounts._origin()}
 
 
@@ -260,7 +264,22 @@ def admin_set_flags(values: dict[str,bool],user: SignedIn):
         raise HTTPException(422,str(exc)) from exc
 
 
+@app.put("/v1/admin/diagram-settings")
+def save_diagram_settings(spec: section_diagrams.DiagramSettings,user: SignedIn):
+    require(user,"admin")
+    section_diagrams.save_settings(spec,user.id)
+    return spec
+
+
+@app.put("/v1/admin/improvement-settings")
+def save_improvement_settings(spec: article_improvement.ImprovementSettings,user: SignedIn):
+    require(user,"admin")
+    article_improvement.save_settings(spec,user.id)
+    return spec
+
+
 class JobSpec(BaseModel):
+    diagram_format: Literal["auto","mermaid","drawio","none"] = "auto"
     topic: str = Field(min_length=3, max_length=240)
     domain: str
     profile: str = "STYLE_FOWLER"
@@ -421,6 +440,7 @@ def settings(tenant: Tenant):
             "formats": workflow.SOCIAL, "model": workflow.MODEL, "queue": "celery" if redis else "local", "vector_search": bool(workflow.vectors.URL),
             "sources": sorted(research.HOSTS), "search_configured": bool(os.getenv("BRAVE_SEARCH_API_KEY")),
             "reference_uploads": {"extensions": references.EXTENSIONS, "max_files": references.MAX_FILES, "max_file_bytes": references.MAX_FILE_BYTES},
+            "diagram_editing":section_diagrams.settings()["editing"],
             "diagram_editor": len(os.getenv("STUDIO_DIAGRAM_EDITOR_KEY", "")) >= 16,
             "publishers": {key: publishing.configured(key) for key in publishing.PLATFORMS},"feature_flags":registry.active_flags(),
             "writing_modes": list(MODES), "audiences": get_args(Audience), "author_profile": article_library.profile(tenant)}
@@ -437,6 +457,7 @@ def discover(tenant: Tenant, domain: str, q: Annotated[str, Query(max_length=160
 
 def article_payload(spec, tenant):
     payload = spec.model_dump(mode="json")
+    payload["diagram_settings"] = section_diagrams.settings()
     writing = spec.writing or ArticlePreferences()
     payload["writing"] = {**article_library.profile(tenant), **writing.model_dump(exclude_none=True)}
     payload["writing"]["world_class_mode"] = writing.world_class_mode or registry.flag("world_class_content")
@@ -671,6 +692,8 @@ def public_job(job):
         job["result"] = {key: value for key, value in job["result"].items() if key != "reader_improvement"}
         job["result"] = diagram_rendering.public_result(job["tenant"], job["id"], job["result"])
         result = job["result"]
+        if "diagram_report" in result:
+            result["diagram_report"] = section_diagrams.inspect_revision(result,job["tenant"],job["id"])
         if "article" in result and "review" in result and "reader_experience" not in result["review"]:
             result["review"] = {**result["review"], "reader_experience": reader_experience.ReaderExperienceReviewer.review(
                 result["article"], result["review"].get("scores", {}), result.get("media_assets", []), result.get("diagrams", []))}
@@ -720,6 +743,9 @@ class ImproveArticle(BaseModel):
     options: list[str] = Field(default_factory=list, max_length=len(reader_experience.IMPROVEMENTS))
     instruction: str = Field(default="", max_length=1500)
     target: str = Field(default="article", pattern=r"^(article|(?:section|paragraph):\d{1,6})$")
+    mode: article_improvement.Mode | None = None
+    resume: UUID | None = None
+    regenerate: list[str] = Field(default_factory=list, max_length=100)
 
 
 def editable_article(tenant, identifier):
@@ -727,6 +753,20 @@ def editable_article(tenant, identifier):
     if not item or not (item["result"] or {}).get("article") or article_library.status(tenant, identifier) == "deleted":
         raise HTTPException(404, "Article not found.")
     return item
+
+
+@app.get("/v1/jobs/{job_id}/lab")
+def download_lab(job_id: UUID, user: SignedIn):
+    import practical_labs
+    tenant = require(user, "read")
+    item = editable_article(tenant, str(job_id))
+    try:
+        content = practical_labs.archive(item["result"]["article"])
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return Response(content, media_type="application/zip",
+                    headers={"Content-Disposition": 'attachment; filename="practical-lab.zip"',
+                             "Cache-Control": "no-store"})
 
 
 @app.get("/v1/jobs/{job_id}/copilot-targets")
@@ -823,7 +863,7 @@ def start_improvement(job_id: UUID, spec: ImproveArticle, tenant: Tenant):
     instruction = spec.instruction.strip()
     if instruction and spec.options:
         raise HTTPException(422, "Choose either a Copilot instruction or preset improvements.")
-    if not instruction and (not spec.options or spec.target != "article" or set(spec.options) - reader_experience.IMPROVEMENTS.keys()):
+    if not instruction and (spec.target != "article" or set(spec.options) - reader_experience.IMPROVEMENTS.keys()):
         raise HTTPException(422, "Choose supported article improvements.")
     limit(tenant)
     with store.engine.begin() as connection:
@@ -841,7 +881,18 @@ def start_improvement(job_id: UUID, spec: ImproveArticle, tenant: Tenant):
         if previous.get("status") == "running" and started - previous["started"] < 1800:
             raise HTTPException(409, "An improvement is already running.")
         proposal = {"status": "running", "attempt": attempt, "revision": spec.revision, "started": started,
+                    "settings":article_improvement.settings(),"options":list(dict.fromkeys(spec.options)),
                     "progress": {"step": "Waiting in queue", "percentage": 0, "eta_seconds": None}}
+        proposal["mode"] = spec.mode or (None if instruction else
+            ("visual" if set(spec.options)<={"visuals","visual_flow"} else "deep" if set(spec.options)&{"stories","examples","analogies","engagement","humor"} else "quick")
+            if spec.options else proposal["settings"]["default_mode"])
+        if spec.resume:
+            if previous.get("attempt")!=str(spec.resume) or previous.get("revision")!=spec.revision or previous.get("status") not in {"failed","ready","no_changes","running"}:
+                raise HTTPException(409,"Choose the current stopped preview to resume.")
+            if set(spec.regenerate)-{c["id"] for c in previous.get("changes",[])}:
+                raise HTTPException(422,"Choose current preview changes to regenerate.")
+            proposal.update({k:previous[k] for k in ("mode","settings","options","instruction","target","target_label") if k in previous})
+            proposal["checkpoints"] = {k:v for k,v in previous.get("checkpoints",{}).items() if k not in spec.regenerate and "article" not in spec.regenerate}
         if instruction:
             from agents.article_copilot import targets
             from agents.document_editor import is_structure_request
@@ -856,11 +907,11 @@ def start_improvement(job_id: UUID, spec: ImproveArticle, tenant: Tenant):
                            .values(result={**result, "reader_improvement": proposal}))
     try:
         enqueue(worker.improve_article, workflow.improve_revision, tenant, identifier, spec.revision, attempt,
-                list(dict.fromkeys(spec.options)))
+                proposal["options"])
     except Exception as exc:
         workflow.save_improvement(tenant, identifier, spec.revision, attempt, {"status": "failed"})
         raise HTTPException(503, "Article improvement queue unavailable.") from exc
-    return {key: value for key, value in proposal.items() if key != "started"}
+    return {key: value for key, value in proposal.items() if key not in {"started","checkpoints"}}
 
 
 @app.get("/v1/jobs/{job_id}/improve")
@@ -872,20 +923,43 @@ def get_improvement(job_id: UUID, user: SignedIn):
         raise HTTPException(404, "Article not found.")
     proposal = (item["result"] or {}).get("reader_improvement") or {"status": "idle"}
     response = {key: value for key, value in proposal.items() if key != "started"}
+    response["default_mode"] = article_improvement.settings()["default_mode"]
+    response.pop("checkpoints",None)
+    if proposal.get("status")=="running" and proposal.get("started"):
+        response["progress"] = {**response.get("progress",{}),"elapsed_seconds":max(0,int(store.now().timestamp()-proposal["started"]))}
     if isinstance(response.get("article"), str):
         response["article"] = diagram_rendering.clean_markdown(response["article"])
+    if isinstance(response.get("original_article"),str):
+        response["original_article"] = diagram_rendering.clean_markdown(response["original_article"])
+    if response.get("changes"):
+        response["changes"] = [{**c,"before":diagram_rendering.clean_markdown(c["before"]),"after":diagram_rendering.clean_markdown(c["after"]),
+            "diff":[{**d,"before":diagram_rendering.clean_markdown(d["before"]),"after":diagram_rendering.clean_markdown(d["after"])} for d in c["diff"]]}
+            for c in response["changes"]]
     return response
 
 
 class ApplyImprovement(BaseModel):
     revision: int = Field(ge=0)
     attempt: UUID
+    selected: list[str] | None = Field(default=None, max_length=100)
+    reject: bool = False
 
 
 @app.put("/v1/jobs/{job_id}/improve")
 def apply_improvement(job_id: UUID, spec: ApplyImprovement, tenant: Tenant):
+    if spec.reject:
+        with store.engine.begin() as connection:
+            item = store.lock_article(connection,tenant,str(job_id))
+            result = item["result"] if item else {}
+            pending = (result or {}).get("reader_improvement",{})
+            if pending.get("attempt")!=str(spec.attempt) or (result or {}).get("revision",0)!=spec.revision:
+                raise HTTPException(409,"The preview changed. Reload before rejecting it.")
+            connection.execute(update(store.jobs).where(store.jobs.c.tenant==tenant,store.jobs.c.id==str(job_id)).values(
+                result={**result,"reader_improvement":{**pending,"status":"rejected"}}))
+            store.record(connection,tenant,str(job_id),"improvement_rejected")
+        return {"saved":False,"rejected":True}
     try:
-        saved = article_library.edit(tenant, str(job_id), None, None, spec.revision, improvement=str(spec.attempt))
+        saved = article_library.edit(tenant, str(job_id), None, None, spec.revision, improvement=str(spec.attempt),selected_changes=spec.selected)
     except article_library.LibraryError as exc:
         raise HTTPException(409, str(exc)) from exc
     if not saved:
@@ -1018,6 +1092,8 @@ def save_editorial_review(job_id: UUID, spec: EditorialDecision, user: SignedIn)
         if spec.revision is not None and (item["result"] or {}).get("revision", 0) != spec.revision:
             raise HTTPException(409, "The article changed. Reload it before recording an editorial decision.")
         result = item["result"] or {}
+        if spec.status=="approved" and section_diagrams.missing(result,item["input"].get("diagram_settings",{}),tenant,identifier):
+            raise HTTPException(409,"Resolve missing section diagrams before approval.")
         storytelling = result.get("review", {}).get("storytelling_review")
         if (spec.status == "approved" and storytelling is not None
                 and (not storytelling["passed"] or storytelling["revision"] != result.get("revision", 0))):
@@ -1045,6 +1121,38 @@ def diagram_image(row, image_format, cache):
                              "Content-Security-Policy": "default-src 'none'; sandbox"})
 
 
+class DiagramPreview(BaseModel):
+    revision: int = Field(ge=0)
+    format: Literal["auto","mermaid","drawio"] = "auto"
+    target: UUID | None = None
+    base: UUID | None = None
+    section: str = Field(default="article",max_length=80)
+    action: Literal["generate","layout","convert","edit"] = "generate"
+    source: str | None = Field(default=None,max_length=64000)
+    instruction: str = Field(default="",max_length=2000)
+
+
+@app.post("/v1/jobs/{job_id}/diagram-preview")
+def preview_diagram(job_id: UUID, spec: DiagramPreview, user: SignedIn):
+    tenant = require(user,"review")
+    if not section_diagrams.settings()["editing"]:
+        raise HTTPException(403,"Manual diagram editing is disabled.")
+    identifier = str(job_id)
+    item = store.get_job(tenant,identifier)
+    if not item or not item.get("result") or article_library.status(tenant,identifier) in {"archived","deleted"}:
+        raise HTTPException(404,"Article unavailable.")
+    if item["result"].get("revision",0) != spec.revision:
+        raise HTTPException(409,"Reload the current article revision.")
+    try:
+        return diagram_studio.preview(tenant,identifier,item,fmt=spec.format,target=str(spec.target) if spec.target else None,
+                                      base=str(spec.base) if spec.base else None,section=spec.section,action=spec.action,
+                                      source=spec.source,instruction=spec.instruction)
+    except workflow.Resumable as exc:
+        raise HTTPException(503,"Diagram generation is temporarily unavailable. Retry when the model is ready.") from exc
+    except ValueError as exc:
+        raise HTTPException(422,str(exc)) from exc
+
+
 @app.get("/v1/diagrams/{diagram_id}/source")
 def diagram_source(diagram_id: UUID, tenant: Tenant,
                    editor_key: Annotated[str | None, Header(alias="X-Studio-Editor-Key")] = None):
@@ -1054,7 +1162,8 @@ def diagram_source(diagram_id: UUID, tenant: Tenant,
     row = diagram_rendering.lookup(str(diagram_id), tenant)
     if not row or not store.get_job(tenant, row["job_id"]) or article_library.status(tenant, row["job_id"]) == "deleted":
         raise HTTPException(404, "Diagram temporarily unavailable")
-    return Response(row["source"], media_type="text/plain", headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+    editable = diagram_rendering._legacy_graph(row["source"]) or {}
+    return Response(editable.get("diagram_source", row["source"]), media_type="text/plain", headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @app.get("/v1/diagrams/{diagram_id}/{image_format}")

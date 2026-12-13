@@ -246,3 +246,5 @@ studio/next-env.d.ts
 .studio-publishing-key
 .studio-api-key
 .kilo/**
+
+studio-api/.pytest-tmp*/

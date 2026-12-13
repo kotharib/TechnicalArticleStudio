@@ -55,7 +55,9 @@ def test_improvement_is_previewed_and_applied_to_the_matching_revision(tmp_path,
     def respond(prompt, **options):
         if prompt.startswith("Review this article excerpt"):
             return {"scores": {key: 80 for key in reader.QUALITY_DIMENSIONS}}
-        return {"edits": {"0": "Write the event record in the same transaction as the order."}}
+        if prompt.startswith("Audit the proposed technical edit"):
+            return {"safe":True}
+        return {"markdown": "Write the event record in the same transaction as the order."}
     monkeypatch.setattr(workflow, "chat", respond)
     progress = []
     save = workflow.save_improvement
@@ -76,8 +78,7 @@ def test_improvement_is_previewed_and_applied_to_the_matching_revision(tmp_path,
         proposal = client.get(path + "/improve").json()
         assert proposal["status"] == "ready"
         assert proposal["progress"]["step"] == "Complete" and proposal["progress"]["percentage"] == 100
-        assert ["Analysing Article", "Detecting Improvements", "Improving Readability", "Editorial Review", "Complete"] == list(
-            dict.fromkeys(event["step"] for event in progress))
+        assert {"Analysing Article", "Identifying Improvements", "Planning Changes", "Improving Content", "Validating Changes", "Complete"} <= {event["step"] for event in progress}
         assert [event["percentage"] for event in progress] == sorted(event["percentage"] for event in progress)
         assert proposal["quality_report"]["overall_experience"] == 80
         original = client.get(path).json()["result"]

@@ -13,7 +13,11 @@ type Definition = {
   publish_scopes:string;analytics_scopes:string;api_version:string;approved_site_hosts:string;
 };
 type Provider = Definition & {purpose:Purpose;slug:string;has_secret:boolean;managed:boolean;preset:boolean};
-type Registry = {providers:Provider[];flags:Record<string,boolean>;auth_origin:string;publishing_origin:string};
+const diagramOptions = {automatic:"Automatic diagram generation",mermaid:"Enable Mermaid",drawio:"Enable Draw.io",require_architecture:"Require architecture diagram",validate_before_completion:"Validate before completion",brand:"Apply brand theme",editing:"Allow manual editing",block_failure:"Block publishing on diagram failure"};
+type DiagramPolicy = Record<keyof typeof diagramOptions,boolean> & {preferred:string;retries:number};
+type Registry = {improvement_settings:ImprovementPolicy;diagram_settings:DiagramPolicy;providers:Provider[];flags:Record<string,boolean>;auth_origin:string;publishing_origin:string};
+const improvementOptions={diagrams:"Automatic diagram improvement",mermaid:"Mermaid improvement",drawio:"Draw.io improvement",images:"Image improvement",practical:"Practical examples and labs",humanization:"Humanization"};
+type ImprovementPolicy=Record<keyof typeof improvementOptions,boolean>&{default_mode:string;require_changes:boolean;require_preview:boolean;max_attempts:number;minimum_quality:number;maximum_score_drop:number};
 const flagNames:Record<string,string>={
   require_sso:"Require sign-in",account_connections:"Allow new account connections",direct_publishing:"Allow direct publishing",
   scheduling:"Allow scheduling",platform_analytics:"Allow analytics updates",world_class_content:"Enable World Class Content Mode",
@@ -125,6 +129,31 @@ function ProviderEditor({provider,origin,onClose}:{provider:Provider;origin:stri
   </form>;
 }
 
+function DiagramSettingsForm({policy}:{policy:DiagramPolicy}) {
+  const query=useQueryClient();
+  const [notice,setNotice]=useState("");
+  const [busy,setBusy]=useState(false);
+  async function save(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data=new FormData(event.currentTarget);
+    setBusy(true);setNotice("");
+    try {
+      await request("diagram-settings",{...Object.fromEntries(Object.keys(diagramOptions).map(k=>[k,data.has(k)])),preferred:data.get("preferred"),retries:Number(data.get("retries"))});
+      await Promise.all(["provider-registry","settings"].map(name=>query.invalidateQueries({queryKey:[name]})));
+      setNotice("Diagram settings saved.");
+    } catch (e) {setNotice(e instanceof Error?e.message:"Save failed.");}
+    finally {setBusy(false);}
+  }
+  return <section className="panel"><div className="panel-title"><h2>Article Generation</h2></div>
+    <form onSubmit={save} className="form"><h3>Diagram Settings</h3>
+      <label>Preferred format<select name="preferred" defaultValue={policy.preferred}>
+        <option value="auto">Automatic</option><option value="mermaid">Mermaid</option><option value="drawio">Draw.io</option><option value="none">Disabled</option></select></label>
+      {Object.entries(diagramOptions).map(([k,label])=><label className="check" key={k}><input type="checkbox" name={k} defaultChecked={policy[k as keyof typeof diagramOptions]}/>{label}</label>)}
+      <label>Retries per diagram<input name="retries" type="number" min="0" max="3" required defaultValue={policy.retries}/></label>
+      <Button disabled={busy}>Save diagram settings</Button>{notice&&<p role="status">{notice}</p>}
+    </form></section>;
+}
+
 export function ProviderAdministration() {
   const query=useQueryClient();
   const settings=useQuery({queryKey:["provider-registry"],queryFn:()=>request<Registry>("providers")});
@@ -167,6 +196,8 @@ export function ProviderAdministration() {
         origin={purpose==="auth"?settings.data.auth_origin:settings.data.publishing_origin}
         onClose={()=>{setSelected(null);setNewType(null);}}/>}
     </section>
+    {settings.data?.diagram_settings && <DiagramSettingsForm policy={settings.data.diagram_settings}/>}
+    {settings.data?.improvement_settings&&<ImprovementSettingsForm policy={settings.data.improvement_settings}/>}
     {settings.data && <section className="panel">
       <div className="panel-title"><h2>Feature flags</h2></div>
       <form className="form" onSubmit={saveFlags}>
@@ -177,4 +208,27 @@ export function ProviderAdministration() {
       </form>
     </section>}
   </>;
+}
+
+function ImprovementSettingsForm({policy}:{policy:ImprovementPolicy}) {
+  const query=useQueryClient();const [notice,setNotice]=useState("");const [busy,setBusy]=useState(false);
+  async function save(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();const data=new FormData(event.currentTarget);setBusy(true);setNotice("");
+    try {
+      await request("improvement-settings",{...Object.fromEntries(Object.keys(improvementOptions).map(k=>[k,data.has(k)])),
+        default_mode:data.get("default_mode"),require_changes:true,require_preview:true,max_attempts:Number(data.get("max_attempts")),
+        minimum_quality:Number(data.get("minimum_quality")),maximum_score_drop:Number(data.get("maximum_score_drop"))});
+      await query.invalidateQueries({queryKey:["provider-registry"]});setNotice("Improvement settings saved.");
+    } catch(e) {setNotice(e instanceof Error?e.message:"Save failed.");} finally {setBusy(false);}
+  }
+  return <section className="panel"><div className="panel-title"><h2>Article Improvement</h2></div><form className="form" onSubmit={save}>
+    <label>Default improvement mode<select name="default_mode" defaultValue={policy.default_mode}>{["complete","quick","deep","visual","practical"].map(m=><option key={m} value={m}>{m} improve</option>)}</select></label>
+    {Object.entries(improvementOptions).map(([k,label])=><label className="check" key={k}><input type="checkbox" name={k} defaultChecked={policy[k as keyof typeof improvementOptions]}/>{label}</label>)}
+    <label className="check"><input type="checkbox" checked disabled/>Require actual change verification</label>
+    <label className="check"><input type="checkbox" checked disabled/>Require preview before apply</label>
+    <label>Maximum attempts per action<input name="max_attempts" type="number" min="1" max="4" defaultValue={policy.max_attempts} required/></label>
+    <label>Minimum evaluated quality (0 disables threshold)<input name="minimum_quality" type="number" min="0" max="100" defaultValue={policy.minimum_quality} required/></label>
+    <label>Maximum evaluated score drop<input name="maximum_score_drop" type="number" min="0" max="100" defaultValue={policy.maximum_score_drop} required/></label>
+    <Button disabled={busy}>Save improvement settings</Button>{notice&&<p role="status">{notice}</p>}
+  </form></section>;
 }

@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { ElementContent, Root } from "hast";
 import { Button } from "@/components/ui/button";
 import { ArticleVisual, type VisualAsset } from "@/components/visual-assets";
+import {CodeSnippetViewer} from "@/components/code-snippet-viewer";
 
 export type RenderedDiagram={id:string;diagram_type:string;diagram_title:string;rendered_image_url:string;fallback_image_url:string;alt_text:string};
 const pattern=/^\/api\/studio\/diagrams\/([0-9a-f-]{36})\/(svg|png)$/;
@@ -30,6 +31,8 @@ function articleHeadingIds() {
 }
 
 function DiagramViewer({imageUrl,alt,diagram,editor}:{imageUrl:string;alt:string;diagram?:RenderedDiagram;editor:boolean}) {
+  const figure=useRef<HTMLSpanElement>(null);
+  const [zoom,setZoom]=useState(false);
   const [fallback,setFallback]=useState(false), [failed,setFailed]=useState(false), [open,setOpen]=useState(false);
   const [key,setKey]=useState(""), [source,setSource]=useState<string>(), [error,setError]=useState(""), [loading,setLoading]=useState(false);
   const id=pattern.exec(imageUrl)?.[1];
@@ -42,8 +45,14 @@ function DiagramViewer({imageUrl,alt,diagram,editor}:{imageUrl:string;alt:string
     } catch (err) {setError(err instanceof Error?err.message:"Diagram source unavailable.");}
     finally {setLoading(false);setKey("");}
   }
-  return <span className="diagram-viewer" role="figure" aria-label={diagram?.diagram_title??"Architecture diagram"}>
+  return <span ref={figure} className={"diagram-viewer"+(zoom?" diagram-zoom":"")} role="figure" aria-label={diagram?.diagram_title??"Architecture diagram"}>
     <strong className="diagram-caption">{diagram?.diagram_title??"Architecture diagram"}</strong>
+    <span className="diagram-controls">
+      <button type="button" aria-pressed={zoom} onClick={()=>setZoom(!zoom)}>{zoom?"Fit diagram":"Zoom"}</button>
+      <button type="button" onClick={async()=>{try{await figure.current?.requestFullscreen();}catch{setZoom(true);}}}>Fullscreen</button>
+      <a href={imageUrl} download="diagram.svg">Download SVG</a>
+      <a href={diagram?.fallback_image_url??`/api/studio/diagrams/${id}/png`} download="diagram.png">Download PNG</a>
+    </span>
     {failed ? <span className="diagram-unavailable">Diagram temporarily unavailable</span> :
       <img src={fallback?(diagram?.fallback_image_url??`/api/studio/diagrams/${id}/png`):imageUrl} alt={diagram?.alt_text??alt} loading="lazy" onError={()=>{if(fallback||imageUrl.endsWith("/png"))setFailed(true);else setFallback(true);}}/>}
     {editor&&<span className="diagram-editor">
@@ -56,11 +65,20 @@ function DiagramViewer({imageUrl,alt,diagram,editor}:{imageUrl:string;alt:string
 }
 
 export function ArticleMarkdown({content,diagrams=[],media=[],editor=false}:{content:string;diagrams?:RenderedDiagram[];media?:VisualAsset[];editor?:boolean}) {
-  return <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[articleHeadingIds]} components={{blockquote:({node,children})=>{
+  return <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[articleHeadingIds]} components={{pre:({node,children})=>{
+    const code=node?.children.find(child=>child.type==="element"&&child.tagName==="code");
+    if(!code||code.type!=="element")return <pre>{children}</pre>;
+    const classes=Array.isArray(code.properties.className)?code.properties.className: [];
+    const language=String(classes.find(value=>String(value).startsWith("language-"))??"").replace(/^language-/,"");
+    if(/^(mermaid|plantuml|puml|excalidraw|drawio|mxgraph|diagram-json)$/i.test(language)||/<(?:mxfile|mxGraphModel)\b/i.test(textContent(code)))return <p>Diagram temporarily unavailable</p>;
+    const meta=(code.data as {meta?:string}|undefined)?.meta??"";
+    const filename=/filename=["']?([^"'\s]+)/.exec(meta)?.[1]??"";
+    return <CodeSnippetViewer code={textContent(code).replace(/\n$/,"")} language={language} filename={filename}/>;
+  },blockquote:({node,children})=>{
     const paragraph = node?.children.find(child=>child.type==="element"&&child.tagName==="p");
     const label = paragraph?.type==="element" ? paragraph.children[0] : undefined;
     const cue = label?.type==="element"&&label.tagName==="strong" ?
-      /^(Summary|Example|Key insight|Key takeaways?):$/i.exec(textContent(label))?.[1].toLowerCase() : undefined;
+      /^(What|Why|Note|Warning|Summary|Example|Key insight|Key takeaways?):$/i.exec(textContent(label))?.[1].toLowerCase() : undefined;
     return cue ? <aside className="reader-callout" data-cue={cue} aria-label={cue}>{children}</aside> : <blockquote>{children}</blockquote>;
   },img:({src,alt})=>{
     if (typeof src!=="string") return null;

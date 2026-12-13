@@ -1,0 +1,13 @@
+flowchart TD
+    N1["Orchestrator Agent"]
+    N2["Planner Agent"]
+    N3["Retrieval Agent"]
+    N4["Azure AI Search"]
+    N5["Synthesis Agent"]
+    N6["Azure OpenAI"]
+    N1 --> N2
+    N2 --> N3
+    N3 --> N4
+    N4 --> N3
+    N3 --> N5
+    N5 --> N6

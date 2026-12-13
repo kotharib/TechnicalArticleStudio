@@ -577,6 +577,10 @@ def test_generation_review_and_explicit_publishing(client, monkeypatch):
     assert result["stage"] == "ready"
     assert result["result"]["review"]["cited_sources"] == ["S1"]
     assert result["result"]["diagrams"][0]["diagram_title"] == "Outbox architecture"
+    planned, = result["result"]["diagram_report"]
+    assert planned["status"]=="rendered" and planned["format"]=="mermaid"
+    assert planned["asset_id"]==result["result"]["diagrams"][0]["id"]
+    assert "flowchart TD" not in result["result"]["article"]
     visual_assets = result["result"]["media_assets"]
     hero = visual_assets[0]
     assert hero["asset_type"] == "hero"

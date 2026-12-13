@@ -2,6 +2,22 @@
 
 An editorial workspace for technical research, Markdown drafting, evidence review, channel copy, publishing, and engagement feedback. The Next.js frontend talks to FastAPI through a same-origin proxy. LangGraph, built on LangChain, runs the editorial workflow and drafts long articles section by section.
 
+## Architecture Diagram Studio
+
+New articles default to **Automatic** diagram generation. The outline planner identifies useful section diagrams before drafting. Each planned diagram is built from the section text, validated and rendered into SVG and PNG before editorial review. RAG pipelines and agent workflows normally use Mermaid. Azure deployments and network architectures normally use Draw.io. In **New article / Diagram generation**, select a specific format or **Disabled** to override automatic format selection.
+
+In **Administration / Article Generation / Diagram Settings**, admins can configure automation, format availability and preference, required architecture diagrams, pre-completion checks, brand styling, manual editing, retries and publication blocking. New runs retain their generation policy. **Article Studio / Section diagrams** shows each planned section, format and outcome. A failed diagram leaves the draft available for repair, and policy can block approval and delivery. Storyboard illustrations are separate assets.
+
+Open a generated article in **Article Studio** and choose **Architecture Diagram Studio** with an Editor or Admin account.
+
+1. Select an existing diagram to replace, or choose **Insert new diagram**.
+2. Choose **Auto select**, **Mermaid**, or **Draw.io**. Enter the architecture or flow to illustrate and select **Generate diagram**. To convert a saved diagram without asking the model to redesign it, select the desired format and choose **Preview existing diagram**.
+3. Inspect the preview or choose **Improve layout**. The preview includes SVG and PNG downloads.
+4. To edit the source, expand **Edit or download source** and enter the configured editor key. The backend environment setting is `STUDIO_DIAGRAM_EDITOR_KEY` (at least 16 characters). For Draw.io, choose **Open Draw.io editor**, edit the diagram and save it back to Studio. Opening the editor loads diagrams.net and sends it the selected diagram. **Download source** saves a `.drawio` or `.mmd` file.
+5. Select **Preview source edits** after editing, then **Insert into article** or **Replace existing diagram**. Use article version history to restore an earlier revision.
+
+Article Copilot also accepts instructions such as "Convert this diagram to Draw.io" or "Create a RAG pipeline diagram." Select a section when an article contains several diagrams. Readers see the rendered image and caption. The editable formats cover plain labeled components and directed connectors, plus participant/message sequences in Mermaid.
+
 ## Local development
 
 Start Ollama and ensure the configured model is installed. Run these in separate terminals with Python 3.12+ and Node.js 20.9+:
@@ -79,15 +95,27 @@ Each provider identity owns a separate workspace. Existing single-user data stay
 
 New articles default to **Technical Storytelling**. Choose an audience, writing style, and teaching preferences in **New article**, or save workspace defaults under **Settings → Author preferences**. Use **Article Studio** to edit Markdown and **Article Library** to clone, archive, restore, or move articles to the Recycle Bin.
 
+The article reader highlights fenced code blocks and provides code-only copy, download, optional line numbers, and expand/collapse controls. Add a filename to a fenced block with metadata such as `filename=src/main.py` to include it in a lab project download. Code is highlighted when the language is recognized.
+
 The **Indian Technical Storytelling Engine** guides new drafts and reviews edited articles. It uses original scenarios grounded in Indian work or everyday life, with short paragraphs, bold insights, worked examples, and takeaways. In **Article Studio → Editorial review**, expand **Indian storytelling findings** to see what needs revision. A failing review keeps the draft editable and blocks approval, scheduling, and publishing. After a revision, select **Run quality check** to review it again.
 
 Article Studio formats section summaries, examples, and key insights as portable Markdown callouts and places a branded hero, supporting visuals, an architecture diagram, and a closing graphic along the article. Every generated article passes through **Humanization** before editorial review and delivery. The **Reader experience review** includes humanization, beginner friendliness, and overall experience scores.
 
 Select **Improve Article** to choose targeted changes, including storytelling, humor, structure, and visual flow. The preview shows the current step, progress, and an estimated time remaining once model work has been measured. Compare the proposed quality scores with the previous review when scores are available. Use **Apply revision** after reviewing the preview.
 
+**Improve Article 2.0** defaults to **Complete improve**. Choose **Quick** for readability and formatting, **Deep** for explanations and examples, **Visual** for diagrams and image consistency, or **Practical** for missing implementation labs. The engine records section findings and an improvement plan, then reuses Copilot, Architecture Diagram Studio, and the existing visual and lab services. Useful sections and visuals are retained when no relevant weakness is found.
+
+Review original and revised sections side by side, including rendered diagrams and images, measured Markdown changes, and a text diff. **Accept all changes**, **Accept selected changes**, **Reject changes**, and **Regenerate this change** operate on the current preview. Heading changes that affect navigation and new lab sections are grouped into an atomic article change. Applying creates a version and clears editorial approval; Version history can restore the earlier article and its retained assets.
+
+Unchanged output is reported as **NO_CHANGES**, and failed actions are listed explicitly. Partial previews retain successful changes. **Resume unfinished work** reuses completed section checkpoints. After a local worker restart, interrupted previews become resumable. If saving succeeds but refreshing the reader fails, **Reload saved article** retries the refresh without applying the revision twice.
+
+Administration includes **Article Improvement** settings for the default mode, diagrams, formats, images, practical examples, humanization, action attempt limits, and evaluated quality thresholds. Actual change verification and preview acceptance are always required. See [the implementation and verification report](docs/article-improvement-verification.md) for the investigation, validation coverage, and limitations.
+
 In **Article Studio → Article Copilot**, choose the whole article, a section, or a paragraph and enter an editing instruction. Copilot previews edits after checking protected Markdown, citations, and technical claims. Applying a preview creates a version and makes the applied request available to later Copilot requests. **Version history** shows saved text and line-by-line comparisons. Restoring an earlier version, including through **Roll back last change**, creates a new current version.
 
 Use **Article outline** to expand or collapse sections and reorder them by dragging or using **Move up** and **Move down**. Copilot can also restructure Markdown from natural-language requests, generate branded visual assets, and prepare a LinkedIn draft. **Version history → Audit history** shows recorded article and publishing events.
+
+To create a lab, open **Article Copilot**, select the whole article, and choose **Generate Practical Lab**. Review the proposed article changes, then apply them. The **Download Complete Lab** link appears when the saved article contains named code files. The ZIP is built from those exact fenced code blocks. Python and JSON get syntax checks. Generated code is not executed and is labelled **NOT EXECUTION-VERIFIED**, so inspect the project before running it.
 
 Scheduling and delivery require humanization and an **Overall Experience Score of 90 or higher for the current revision**. Applying an edit or restoring a version clears its publishing review. Run **Run quality check** in Article Studio to assess the updated draft.
 
@@ -108,7 +136,7 @@ Public feeds, GitHub release feeds and repository search, Dev.to, and Stack Over
 - Open **Publishing Hub** and select a completed article. Prepare editable copy for each platform, save a draft, schedule it, or approve immediate delivery. **Repurpose for multiple platforms** creates local drafts in one step. Review and edit them from the publishing queue. The studio uses generated channel copy where available and derives platform-specific copy from the article otherwise.
 - New drafts automatically receive a hero and five platform graphics. The writer places supporting and architecture illustrations according to the article length and section headings. Thought Leadership runs add trend, scenario, radar, shift, and summary graphics. Select **LinkedIn Carousel** or choose an article over 5,000 words to create a seven-slide carousel. **Visual assets** and **LinkedIn Studio** provide SVG and PNG downloads. Visuals are rendered locally from the article outline and synthesized concepts.
 - Set `STUDIO_BRAND_THEME` to `dark` or `light`, `STUDIO_BRAND_PRIMARY` and `STUDIO_BRAND_SECONDARY` to hex colors, `STUDIO_BRAND_TYPOGRAPHY` to `sans`, `serif`, or `mono`, and `STUDIO_BRAND_STYLE` to `editorial`, `blueprint`, or `minimal` in the worker environment. With Qdrant configured, use the **Visual library** in Article Studio to find related workspace assets.
-- Read rendered diagrams in the article. SVG is preferred and PNG is available as a fallback. Unsupported or failed diagrams show “Diagram temporarily unavailable.” Raw source is private and only accessible through **View Source** after entering a separate `STUDIO_DIAGRAM_EDITOR_KEY` (at least 16 characters).
+- Read rendered diagrams in the article. SVG is preferred and PNG is available as a fallback. Use the diagram controls to zoom, open fullscreen, or download either format. Unsupported or failed diagrams show “Diagram temporarily unavailable.” Raw source is private and only accessible through **View Source** after entering a separate `STUDIO_DIAGRAM_EDITOR_KEY` (at least 16 characters).
 - Export Markdown or save a platform draft. Embedded Markdown images reference the studio when exported. LinkedIn, WordPress, and legacy Medium publishing upload rendered PNG files. Dev.to, Hashnode, and Ghost use approved PNGs at the studio’s public HTTPS origin. Set `STUDIO_PUBLIC_MEDIA_BASE_URL` on the backend and publisher worker. External publication requires explicit approval. Local schedules run while the API is open. Production schedules use Celery Beat.
 - Configure each publishing account through server-side environment variables. LinkedIn posts attach the generated LinkedIn image when present. LinkedIn articles and carousels are exportable. WordPress uses the generated featured image and uploads inline media. Medium direct delivery needs a working legacy integration token. Dev.to and Hashnode use approved PNGs at the studio's public HTTPS origin, configured with `STUDIO_PUBLIC_MEDIA_BASE_URL` or `STUDIO_PUBLIC_DIAGRAM_BASE_URL`.
 - Record metrics from published posts in Analytics Center. The outline agent can use previously observed headlines, hooks, profiles, and publishing times as editorial input. Engagement is stored with the publication and indexed in Qdrant when enabled.
@@ -143,6 +171,16 @@ For publishing OAuth, set `STUDIO_PUBLISHING_ORIGIN` to the origin the browser u
 On the **Analytics** tab, sync available metrics for Dev.to, X, Facebook Pages, Threads, and Bluesky. Enter dashboard metrics manually on the other platforms. The studio calculates CTR when impressions and click-throughs are available. Recorded performance feeds the existing ideation, thought leadership, and editorial learning workflows.
 
 ## Verification
+
+### Automatic article diagrams
+
+New article runs default to **Diagram generation: Automatic**. Section planning selects Mermaid for RAG, agent, process, and sequence workflows, and Draw.io for Azure and deployment architecture. Choose Mermaid, Draw.io, or Disabled to override the run preference. Administration exposes **Article Generation / Diagram Settings**, including enabled formats, brand styling, validation, retries, editing, and required-diagram publishing policy. Settings are saved with each run.
+
+The section workflow reuses Architecture Diagram Studio's source formats and renderer: it creates editable source, validates the supported syntax and component labels, saves SVG and PNG assets, and inserts image references at the end of the planned sections before editorial review. These technical diagrams are separate from template-generated article graphics. Reader responses do not expose raw diagram source.
+
+After retries, an unavailable diagram is recorded as failed while article text remains available. Approval and publication enforce the run's diagram policy. Copilot can regenerate diagrams, convert formats, add sequence diagrams, improve layout, and apply consistent styling; applying a preview uses the existing article version history.
+
+See [automatic-diagram verification](docs/automatic-diagram-verification.md) for test results, saved sample assets, and remaining verification limits.
 
 Run `.\.venv\Scripts\python.exe -m pytest` in `studio-api` and `npm.cmd run build` in `studio`. The API tests cover extraction, tenant filtering, the editorial workflow, publication approval, duplicate protection, and engagement recording with controlled external services.
 

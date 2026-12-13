@@ -172,19 +172,24 @@ export function QualityCheck({id,status}:{id:string;status?:string}) {
 const improvements = [
   ["simplify","Simplify language"], ["stories","Improve storytelling"], ["examples","Add examples"],
   ["analogies","Add analogies"], ["engagement","Increase engagement"], ["readability","Improve readability"],
-  ["humanize","Humanize content"], ["visuals","Add visual suggestions"], ["jargon","Reduce jargon"],
+  ["humanize","Humanize content"], ["visuals","Improve diagrams and images"], ["jargon","Reduce jargon"],
   ["humor","Add humor"], ["structure","Improve structure"], ["visual_flow","Improve visual flow"],
 ] as const;
 const qualityLabels:Record<string,string> = {
   readability:"Readability", storytelling:"Storytelling", engagement:"Engagement", beginner_friendliness:"Beginner friendliness",
   humanization:"Humanization", overall_experience:"Overall experience",
 };
-export type ImprovementProgress = {step:string; percentage:number; eta_seconds:number|null; steps?:string[]};
+export type ImprovementProgress = {step:string; percentage:number; eta_seconds:number|null; elapsed_seconds?:number; steps?:string[];completed_steps?:string[]};
 type Improvement = {
-  status:"idle"|"running"|"ready"|"failed"; revision?:number; attempt?:string;
+  status:"idle"|"running"|"ready"|"failed"|"no_changes"|"rejected"; revision?:number; attempt?:string;
   article?:string; changed_blocks?:number; visual_suggestions?:string[];
   progress?:ImprovementProgress; quality_report?:Record<string,number>; previous_quality_report?:Record<string,number>;
   instruction?:string;
+  default_mode?:string;mode?:string;notice?:string;outcome?:string;original_article?:string;
+  changes?:{id:string;section:string;before:string;after:string;summary:Record<string,number>;diff:{kind:string;before:string;after:string}[]}[];
+  findings?:{section:string;issues:string[]}[];failures?:{target:string;action:string;reason:string}[];
+  plan?:{section:string;action:string;reason:string;expected_change:string;required_tools:string[];validation:string[]}[];
+  diagrams?:RenderedDiagram[];media_assets?:VisualAsset[];
 };
 
 export function ImprovementTracker({progress,running,label="Article improvement"}:{progress:ImprovementProgress;running:boolean;label?:string}) {
@@ -195,10 +200,11 @@ export function ImprovementTracker({progress,running,label="Article improvement"
       <strong>{progress.step}</strong><span className="run-percent">{progress.percentage}%</span>
     </div>
     <progress max={100} value={progress.percentage} aria-label={label+" completion"}/>
+    {progress.elapsed_seconds!==undefined&&<p className="muted">Elapsed: {Math.floor(progress.elapsed_seconds/60)}m {progress.elapsed_seconds%60}s</p>}
     {running&&<p className="muted">{eta===null?"Estimating time remaining…":eta<60?"Estimated time remaining under a minute":`Estimated time remaining about ${Math.ceil(eta/60)} min`}</p>}
     {!!progress.steps?.length&&<ol className="series">{progress.steps.map((step,position)=>
       <li key={step} aria-current={position===index?"step":undefined}>
-        {step}{position<index&&<span className="sr-only"> complete</span>}
+        {step}{(progress.completed_steps?progress.completed_steps.includes(step):position<index)&&<span> — complete</span>}
       </li>)}</ol>}
   </div>;
 }
@@ -220,26 +226,35 @@ export function ArticleImprovement({id,revision,diagrams,media}:{id:string;revis
   const [open,setOpen] = useState(false);
   const client = useQueryClient();
   const path = `jobs/${id}/improve`;
+  const [saved,setSaved] = useState(false);
+  const [refreshError,setRefreshError] = useState("");
   const queryKey = ["article-improvement",id,revision];
   const proposal = useQuery({queryKey, queryFn:()=>request<Improvement>(path),
     refetchInterval:query=>query.state.data?.status==="running"?2000:false});
   const generate = useMutation({
-    mutationFn:(options:string[])=>request<Improvement>(path,"POST",{revision,options}),
-    onSuccess:data=>{client.setQueryData(queryKey,data);void client.invalidateQueries({queryKey});},
+    mutationFn:(extra:Record<string,unknown>)=>request<Improvement>(path,"POST",{revision,mode:mode||proposal.data?.mode||proposal.data?.default_mode||"complete",...extra}),
+    onSuccess:data=>{setSelected(null);client.setQueryData(queryKey,data);void client.invalidateQueries({queryKey});},
   });
   const apply = useMutation({
-    mutationFn:(attempt:string)=>request(path,"PUT",{revision,attempt}),
-    onSuccess:()=>{
-      dialog.current?.close();
-      client.invalidateQueries({queryKey:["run",id]});
-      client.invalidateQueries({queryKey:["runs"]});
-      client.invalidateQueries({queryKey:["publications"]});
-      client.removeQueries({queryKey});
-    },
+    mutationFn:(selection:string[]|null)=>request(path,"PUT",{revision,attempt:proposal.data?.attempt,selected:selection}),
+    onSuccess:async()=>{setSaved(true);await refreshSaved();},
   });
-  const [options,setOptions] = useState<string[]>(["readability"]);
+  async function refreshSaved() {
+    setRefreshError("");
+    try {
+      await client.invalidateQueries({queryKey:["run",id]},{throwOnError:true});
+      await Promise.all([client.invalidateQueries({queryKey:["runs"]}),client.invalidateQueries({queryKey:["publications"]}),
+        client.invalidateQueries({queryKey:["article-versions",id]})]);
+      dialog.current?.close();client.removeQueries({queryKey});
+    } catch {setRefreshError("Revision saved, but the article could not be refreshed. Retry loading the saved article.");}
+  }
+  const [options,setOptions] = useState<string[]>([]);
+  const [mode,setMode] = useState("");
+  const [selected,setSelected] = useState<string[]|null>(null);
+  const reject = useMutation({mutationFn:()=>request(path,"PUT",{revision,attempt:proposal.data?.attempt,reject:true}),
+    onSuccess:()=>client.invalidateQueries({queryKey})});
   const current = proposal.data;
-  const error = generate.error??apply.error??proposal.error;
+  const error = generate.error??apply.error??reject.error??proposal.error;
   return <>
     <Button variant="outline" onClick={()=>{setOpen(true);dialog.current?.showModal();}} aria-expanded={open}>Improve Article{current?.status==="running"?" · "+(current.progress?.percentage??0)+"%":""}</Button>
     <dialog ref={dialog} className="modal improvement-modal" aria-labelledby="improve-article-heading"
@@ -248,7 +263,10 @@ export function ArticleImprovement({id,revision,diagrams,media}:{id:string;revis
         <h2 id="improve-article-heading">Improve Article</h2>
         <Button type="button" variant="outline" onClick={()=>dialog.current?.close()}>Close</Button>
       </div>
-      <form className="form improvement-form" onSubmit={event=>{event.preventDefault();generate.mutate(options);}}>
+      <form className="form improvement-form" onSubmit={event=>{event.preventDefault();generate.mutate({options});}}>
+        <label>Improvement mode<select value={mode||current?.mode||current?.default_mode||"complete"} onChange={e=>setMode(e.target.value)}>
+          <option value="complete">Complete improve</option><option value="quick">Quick improve</option><option value="deep">Deep improve</option>
+          <option value="visual">Visual improve</option><option value="practical">Practical improve</option></select></label>
         <fieldset>
           <legend>What would you like to improve?</legend>
           <div className="form-grid">
@@ -260,7 +278,15 @@ export function ArticleImprovement({id,revision,diagrams,media}:{id:string;revis
           </div>
         </fieldset>
         {error&&<p className="error" role="alert">{error.message}</p>}
-        {current?.status==="failed"&&<p className="error" role="alert">The model couldn’t prepare this preview. Try again.</p>}
+        {refreshError&&<div role="alert"><p>{refreshError}</p><Button type="button" onClick={()=>void refreshSaved()}>Reload saved article</Button></div>}
+        {current?.notice&&<p role="status">{current.outcome}: {current.notice}</p>}
+        {current?.status==="no_changes"&&<p>No meaningful changes were found. The original article is unchanged.</p>}
+        {!!current?.failures?.length&&<ul>{current.failures.map((f,i)=><li key={i}>{f.action}: {f.reason}</li>)}</ul>}
+        {!!current?.findings?.length&&<details><summary>Analysis and findings</summary><ul>{current.findings.map((f,i)=><li key={i}>{f.section}: {f.issues.join(", ")||"No weaknesses detected"}</li>)}</ul></details>}
+        {!!current?.plan?.length&&<details><summary>Planned changes</summary><ul>{current.plan.map((p,i)=><li key={i}>
+          <strong>{p.section}: {p.action}</strong> — {p.reason.replaceAll("_"," ")}. {p.expected_change}
+          <p className="muted">Checks: {p.validation.join(", ")}</p>
+        </li>)}</ul></details>}
         {(current?.status==="running"||current?.status==="ready")&&current.progress&&
           <ImprovementTracker progress={current.progress} running={current.status==="running"}/>}
         {current?.status==="running"&&<p className="muted">You can close this window and return to the preview later.</p>}
@@ -272,16 +298,30 @@ export function ArticleImprovement({id,revision,diagrams,media}:{id:string;revis
           </section>:null}
           {current.changed_blocks&&current.article?<section aria-label="Proposed revision">
             <h3>Proposed revision</h3>
-            <p className="muted">{current.changed_blocks} revised text blocks. Applying this preview clears the current editorial approval.</p>
-            <div className="markdown improvement-preview"><ArticleMarkdown content={current.article} diagrams={diagrams} media={media}/></div>
+            <p className="muted">{current.changed_blocks} changed sections. Applying creates a version and clears editorial approval.</p>
+            {current.changes?.map(change=><section key={change.id} className="improvement-change">
+              <label className="check"><input type="checkbox" checked={selected===null||selected.includes(change.id)} onChange={event=>{
+                const ids=selected??current.changes!.map(c=>c.id);setSelected(event.target.checked?[...ids,change.id]:ids.filter(x=>x!==change.id));
+              }}/>{change.section}</label>
+              <p>{Object.entries(change.summary).filter(([,v])=>v!==0).map(([k,v])=>`${k.replaceAll("_"," ")}: ${v>0?"+":""}${v}`).join(" · ")}</p>
+              <div className="copilot-comparison"><section><h4>Original</h4><ArticleMarkdown content={change.before} diagrams={diagrams} media={media}/></section>
+                <section><h4>Improved</h4><ArticleMarkdown content={change.after} diagrams={current.diagrams??diagrams} media={[...media,...current.media_assets??[]]}/></section></div>
+              <details><summary>Added, removed, and formatting changes</summary>{change.diff.map((d,i)=><div key={i}><pre><del>{d.before}</del></pre><pre><ins>{d.after}</ins></pre></div>)}</details>
+              <Button type="button" variant="outline" disabled={saved||generate.isPending} onClick={()=>generate.mutate({resume:current.attempt,regenerate:[change.id]})}>Regenerate this change</Button>
+            </section>)}
           </section>:<p className="muted">The preview contains no prose changes.</p>}
         </>}
         <div className="actions">
-          <Button variant="outline" disabled={!options.length||generate.isPending||apply.isPending||current?.status==="running"||proposal.isPending}>
+          <Button variant="outline" disabled={saved||generate.isPending||apply.isPending||current?.status==="running"||proposal.isPending}>
             Generate preview
           </Button>
           {current?.status==="ready"&&!current.instruction&&Boolean(current.changed_blocks)&&current.attempt&&
-            <Button type="button" disabled={apply.isPending} onClick={()=>apply.mutate(current.attempt!)}>Apply revision</Button>}
+            <><Button type="button" disabled={saved||apply.isPending} onClick={()=>apply.mutate(null)}>Accept all changes</Button>
+              <Button type="button" disabled={saved||apply.isPending||selected?.length===0} onClick={()=>apply.mutate(selected)}>Accept selected changes</Button></>}
+          {current?.attempt&&["failed","ready","no_changes"].includes(current.status)&&<>
+            <Button type="button" variant="outline" disabled={saved||reject.isPending} onClick={()=>reject.mutate()}>Reject changes</Button>
+            {(current.status==="failed"||!!current.failures?.length)&&<Button type="button" variant="outline" disabled={saved||generate.isPending} onClick={()=>generate.mutate({resume:current.attempt})}>Resume unfinished work</Button>}
+          </>}
         </div>
       </form>
     </dialog>

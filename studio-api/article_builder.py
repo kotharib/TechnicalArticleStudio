@@ -7,6 +7,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 import httpx
 
+import section_diagrams
 import diagram_rendering
 from agents.educational_editorial import JargonCleanerAgent
 from article_state import ArticleState
@@ -175,7 +176,7 @@ class OutlineGeneratorAgent:
         opens_with_story = options.get("world_class_mode") or options.get("writing_mode") == "Technical Storytelling"
         summary = "" if opens_with_story else "executive_summary under 45 words, "
         compact = (f"Return compact JSON for an outline about {spec['topic']!r}: title, subtitle, {summary}"
-                   f"and exactly {count} distinct short section headings in sections. No article prose beyond the summary.")
+                   f"and exactly {count} distinct short section headings in sections. Also include diagram_plans with section, required, purpose, components and connections (short strings), and format (mermaid or drawio) where a technical diagram is useful. Give distinct headings to deployment architecture and individual workflows. No article prose beyond the summary.")
         outline = self.continuation.request(f"Create an outline for {spec['topic']} in {spec['domain']} using this editorial approach: {profile[:450]}. {compact}"
                                             f"\n{guidance}\nEditorial preferences, not evidence: {json.dumps(preferences)[:750]}\n\nEvidence:\n{source_context(sources, 2300)}",
                                             label="Outline generation", structured=True, tokens=820,
@@ -187,7 +188,13 @@ class OutlineGeneratorAgent:
         headings = [name for slug, name in unique.items() if slug not in reserved]
         if len(headings) != count:
             headings = list(DEFAULT_HEADINGS[:count-1]) + ["Conclusion"]
-        return {"title": _text(outline.get("title"), spec["topic"], 220), "subtitle": _text(outline.get("subtitle"), "", 240),
+        policy = spec.get("diagram_settings") or {}
+        preference = spec.get("diagram_format","auto")
+        if policy.get("automatic",True) and (policy.get("preferred","auto") if preference=="auto" else preference)!="none":
+            headings = section_diagrams.specialize(headings,spec["topic"])
+            if policy.get("require_architecture") and not any(re.search(r"architect|deployment|network|system design",h,re.I) for h in headings):
+                headings.insert(max(1,len(headings)-1),"System architecture")
+        return {"diagram_plans":outline.get("diagram_plans") if isinstance(outline.get("diagram_plans"),list) else [], "title": _text(outline.get("title"), spec["topic"], 220), "subtitle": _text(outline.get("subtitle"), "", 240),
                 "executive_summary": "" if opens_with_story else _text(outline.get("executive_summary"), "", 950),
                 "sections": headings, "opens_with_story": bool(opens_with_story),
                 "story": outline.get("story") if isinstance(outline.get("story"), dict) else {}}
@@ -195,7 +202,7 @@ class OutlineGeneratorAgent:
 
 class SectionPlannerAgent:
     @staticmethod
-    def plan(outline, sources, length):
+    def plan(outline, sources, length, spec=None):
         headings = outline["sections"]
         weights = [1.55 if re.search(r"architect|implement|design|work.?flow", heading, re.I) else .7 if index in {0,len(headings)-1} else 1
                    for index,heading in enumerate(headings)]
@@ -214,8 +221,9 @@ class SectionPlannerAgent:
                 return len(terms & matches)
 
             ordered = sorted(sources, key=relevance, reverse=True)
-            sections.append({"section_name":heading,"target_word_count":target,"source_references":[source["id"] for source in ordered[:5]],
-                             "required_diagrams":index==architecture_index,"required_examples":index in selected_examples,
+            diagram = section_diagrams.plan(heading,outline,spec or {},index==architecture_index)
+            sections.append({"diagram_plan":diagram,"section_name":heading,"target_word_count":target,"source_references":[source["id"] for source in ordered[:5]],
+                             "required_diagrams":diagram["required"],"required_examples":index in selected_examples,
                              "units":[{"words":amount,"subsection": ("Design and context" if i < math.ceil(groups/2) else "Practical implications") if length>5000 and groups>1 else None,
                                        "purpose": ("explain the context and central claim" if i==0 else "analyze concrete trade-offs and evidence" if i<groups-1 else "address limitations and the practical takeaway")}
                                       for i,amount in enumerate(distribution)]})
@@ -244,7 +252,7 @@ class ArticleComposer:
                 citations.append(f"[{source['id']}]: <{source['url']}>")
         return "\n".join(lines) + "\n\n" + "\n".join(citations)
 
-    def assemble(self, outline, sections, samples):
+    def assemble(self, outline, sections, samples, figures=None):
         toc=[]
         used={}
         for section in sections:
@@ -259,7 +267,9 @@ class ArticleComposer:
             parts.append(contents)
         for section in sections:
             parts.append(f"## {section['section_name']}\n\n"+self.section_body(section))
-            if section["plan"]["required_diagrams"]:
+            if figures is not None:
+                parts.append(figures.get(section["position"],""))
+            elif section["plan"]["required_diagrams"]:
                 parts.append(diagram_rendering.MARKER)
             for sample in samples:
                 if sample["position"] == section["position"]:
@@ -287,7 +297,7 @@ class ArticleBuilderService:
 
     def build_sections(self, outline, profile, guidance=""):
         spec, sources = self.state["spec"], self.state["sources"]
-        plan = self.ledger.once("plan", lambda:SectionPlannerAgent.plan(outline,sources,spec["length"]))
+        plan = self.ledger.once("plan", lambda:SectionPlannerAgent.plan(outline,sources,spec["length"],spec))
         self.ledger.initialize_sections(plan)
         sections = self.ledger.list_sections()
         synthesis = json.dumps(self.state["synthesis"])[:650]
@@ -307,6 +317,9 @@ class ArticleBuilderService:
                 def prompt(previous, amount, failures):
                     context = (sibling + "\n\n" + previous)[-1300:].strip()
                     purpose = unit["purpose"]
+                    diagram = section["plan"].get("diagram_plan") or {}
+                    if diagram.get("required"):
+                        purpose += ". Explain the components and their connections for "+diagram["purpose"]+" "+", ".join(diagram["components"])
                     if outline.get("opens_with_story") and section["position"] == 0 and index == 1 and not previous:
                         purpose = "Open with a relatable concrete scene and a person or team facing a problem. Introduce theory only after that scene."
                     elif (outline.get("opens_with_story") and section["position"] == len(sections)-1

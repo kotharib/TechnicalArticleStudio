@@ -1,10 +1,10 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 
 type Context = { params: Promise<{ path: string[] }> };
-const endpoints = /^(settings|author-profile|jobs(?:\/(?:with-references|draft|[0-9a-f-]{36}(?:\/(?:retry|resume|editorial-review|article|lifecycle|quality-check|reading|improve|copilot-targets|outline|audit|versions(?:\/\d{1,9})?))?))?|publications(?:\/(?:repurpose|[0-9a-f-]{36}\/(?:draft|publish|feedback|metrics|schedule|unschedule)))?|analytics|reading-analytics|knowledge|styles|discover)$/;
+const endpoints = /^(settings|author-profile|jobs(?:\/(?:with-references|draft|[0-9a-f-]{36}(?:\/(?:retry|resume|editorial-review|article|diagram-preview|lifecycle|quality-check|reading|improve|copilot-targets|lab|outline|audit|versions(?:\/\d{1,9})?))?))?|publications(?:\/(?:repurpose|[0-9a-f-]{36}\/(?:draft|publish|feedback|metrics|schedule|unschedule)))?|analytics|reading-analytics|knowledge|styles|discover)$/;
 const oauthEndpoint = /^connections\/([a-z]+)\/(authorize|callback)$/;
 const signInEndpoint = /^auth\/([a-z][a-z0-9-]{0,15})\/(authorize|callback)$/;
-const adminEndpoint = /^admin\/(?:providers\/(?:auth|publish)\/[a-z][a-z0-9-]{0,15}|feature-flags)$/;
+const adminEndpoint = /^admin\/(?:providers\/(?:auth|publish)\/[a-z][a-z0-9-]{0,15}|feature-flags|diagram-settings|improvement-settings)$/;
 const userRoleEndpoint = /^auth\/users\/[0-9a-f-]{36}\/role$/;
 const connectionAction = /^connections\/(?:[a-z]+\/connect|[0-9a-f-]{36}\/disconnect)$/;
 const ideaEndpoints = /^ideas\/(?:trending|categories|recommended|radar|backlog|analytics|generate|save|article|runs\/[0-9a-f-]{36}|thought-leadership(?:\/(?:generate|article|runs\/[0-9a-f-]{36}))?)$/;
@@ -78,7 +78,7 @@ async function proxy(request: Request, context: Context) {
     if (browser && /^[A-Za-z0-9_-]{43}$/.test(browser)) headers.set("X-Studio-OAuth-Browser",browser);
     const options: RequestInit = {
       method:request.method, cache:"no-store", redirect:"manual",
-      signal:AbortSignal.timeout(uploading || connectionRequest || authRequest || path.endsWith("/metrics") ? 90000 : 12000),
+      signal:AbortSignal.timeout(path.endsWith("/diagram-preview") ? 300000 : uploading || connectionRequest || authRequest || path.endsWith("/metrics") ? 90000 : 12000),
       headers,
       body:uploadBody ?? (writing ? await request.text() : undefined),
     };

@@ -211,3 +211,21 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}.series,.markdo
 .diagram-viewer{display:grid;gap:8px;margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:6px;max-width:100%}.diagram-viewer img{display:block;width:auto;height:auto;max-width:100%;margin:0 auto}.diagram-caption,.diagram-unavailable{display:block}.diagram-unavailable{color:var(--muted)}.diagram-editor{display:grid;gap:8px;justify-items:start}.diagram-unlock{display:flex;align-items:end;flex-wrap:wrap;gap:8px}.diagram-source{display:block;white-space:pre-wrap;overflow:auto;max-height:18rem;max-width:100%;background:var(--page);padding:8px}
 .idea-radar .thought-card .thought-impact,.idea-radar .thought-card-foot{grid-template-columns:minmax(0,1fr)}.idea-radar .thought-card-foot button{justify-self:start}
 @media(max-width:620px){.thought-impact,.thought-card-foot{grid-template-columns:minmax(0,1fr)}.thought-card-foot button{justify-self:start}}
+.code-snippet { margin:1.25rem 0; border:1px solid var(--border,#64748b); border-radius:8px; overflow:hidden; }
+.code-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:.65rem; padding:.75rem; }
+.code-toolbar strong { margin-right:auto; }
+.code-toolbar button { padding:.3rem .6rem; border:1px solid currentColor; border-radius:4px; }
+.code-body { display:flex; overflow:auto; background:#0f172a; color:#e2e8f0; }
+.code-body pre { margin:0; padding:1rem; font:14px/1.7 monospace; overflow:visible; background:transparent; color:inherit; }
+.code-body .code-lines { user-select:none; color:#94a3b8; border-right:1px solid #475569; }
+.code-snippet [role=status]:not(:empty) { display:block; padding:.5rem; }
+.code-body .hljs-keyword,.code-body .hljs-selector-tag { color:#c4b5fd; }
+.code-body .hljs-string,.code-body .hljs-attr { color:#86efac; }
+.code-body .hljs-number,.code-body .hljs-literal { color:#fdba74; }
+.code-body .hljs-comment { color:#94a3b8; }
+.code-body .hljs-title,.code-body .hljs-built_in { color:#7dd3fc; }
+.diagram-controls { display:flex; flex-wrap:wrap; gap:1rem; margin:.75rem 0; }
+.diagram-controls button { text-decoration:underline; }
+.diagram-viewer { overflow:auto; }
+.diagram-zoom img { min-width:1000px; max-width:none; }
+.diagram-viewer:fullscreen { background:#fff; color:#111; padding:2rem; overflow:auto; }

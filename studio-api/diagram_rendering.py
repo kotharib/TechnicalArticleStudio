@@ -11,6 +11,7 @@ from PIL import Image, ImageDraw, ImageFont
 from sqlalchemy import Boolean, Column, LargeBinary, String, Table, Text, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
+import architecture_formats as formats
 import store
 
 
@@ -19,8 +20,8 @@ MARKER = "<!-- studio-diagram -->"
 MAX_DIAGRAMS = 6
 ASSET_PATH = r"/api/studio/diagrams/([0-9a-f-]{36})/(?:svg|png)"
 IMAGE_REF = re.compile(r"!\[([^\n]*)\]\((" + ASSET_PATH + r")\)")
-DIAGRAM_LANGS = {"mermaid", "plantuml", "puml", "uml", "excalidraw", "diagram", "diagram-json", "graphviz", "dot", "d2", "svgbob", "vega", "vega-lite"}
-SOURCE_START = re.compile(r"^\s*(?:@start\w+|(?:graph|flowchart)\s+(?:TD|TB|BT|LR|RL)\b|(?:sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|gantt|journey|mindmap|timeline|block-beta|architecture-beta|gitGraph|packet-beta|sankey-beta|xychart-beta|C4Context)\b|(?:strict\s+)?digraph\b|mermaid\.(?:initialize|render|run)\b|import\s+mermaid\b|[\w.-]+\s+(?:-->|==>|->)\s+[\w.-]+\s*(?:\n|$))", re.I)
+DIAGRAM_LANGS = {"drawio", "mxgraph", "mermaid", "plantuml", "puml", "uml", "excalidraw", "diagram", "diagram-json", "graphviz", "dot", "d2", "svgbob", "vega", "vega-lite"}
+SOURCE_START = re.compile(r"^\s*(?:<(?:mxfile|mxGraphModel)\b|@start\w+|(?:graph|flowchart)\s+(?:TD|TB|BT|LR|RL)\b|(?:sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|gantt|journey|mindmap|timeline|block-beta|architecture-beta|gitGraph|packet-beta|sankey-beta|xychart-beta|C4Context)\b|(?:strict\s+)?digraph\b|mermaid\.(?:initialize|render|run)\b|import\s+mermaid\b|[\w.-]+\s+(?:-->|==>|->)\s+[\w.-]+\s*(?:\n|$))", re.I)
 HTML_DIAGRAM = re.compile(r"\bclass\s*=\s*[\"'][^\"']*\b(?:mermaid|plantuml|excalidraw)\b", re.I)
 MD = MarkdownIt("commonmark")
 assets = Table("studio_diagram_assets", store.schema,
@@ -62,7 +63,7 @@ def transform_source(markdown, replace):
         language = token.info.split()[0].casefold() if token.info.strip() else ""
         body = token.content.strip()
         stripped = re.sub(r"^\s*(?:<(?:pre|code|script)\b[^>]*>\s*)+", "", body, flags=re.I) if token.type == "html_block" else body
-        if language in DIAGRAM_LANGS or SOURCE_START.match(stripped) or HTML_DIAGRAM.search(body) or _json_source(body):
+        if re.search(r"<(?:mxGraphModel|mxfile)\b", body, re.I) or language in DIAGRAM_LANGS or SOURCE_START.match(stripped) or HTML_DIAGRAM.search(body) or _json_source(body):
             spans.append((start, end, body))
     index = 0
     while index < len(lines):
@@ -160,8 +161,7 @@ def _graph(source):
     return nodes, arrows
 
 
-def render(source, appearance=None):
-    nodes, arrows = _graph(source)
+def layout(nodes, arrows):
     pending = dict.fromkeys(nodes)
     layers = []
     while pending:
@@ -175,11 +175,31 @@ def render(source, appearance=None):
     height = len(layers) * 132 + 40
     positions = {key: (int(width / 2 + (col - (len(layer) - 1) / 2) * 235), row * 132 + 72)
                  for row, layer in enumerate(layers) for col, key in enumerate(layer)}
+    return width, height, positions
+
+
+def render(source, appearance=None):
+    nodes, arrows = _graph(source)
+    width, height, positions = layout(nodes, arrows)
+    fills = {}
+    if isinstance(source, dict) and source.get("diagram_format"):
+        formats.validate(source)
+        for node in source["nodes"]:
+            if "x" in node and "y" in node:
+                positions[node["id"]] = (round(node["x"])+100, round(node["y"])+33)
+            if "fill" in node:
+                fills[node["id"]] = node["fill"]
+        width = max(x+120 for x,y in positions.values())
+        height = max(y+53 for x,y in positions.values())
     colors = appearance["palette"] if appearance else {
         "background": "#f4f8fc", "panel": "#e3f1e9", "ink": "#153647", "primary": "#3d6a55", "secondary": "#4a6c89",
     }
     background, panel, ink, primary, secondary = (colors[key] for key in ("background", "panel", "ink", "primary", "secondary"))
     family = appearance["family"] if appearance else "sans-serif"
+    sequence = isinstance(source,dict) and source.get("kind")=="sequence" and source.get("diagram_format")=="mermaid"
+    if sequence:
+        width, height = 240*len(nodes), 125+64*len(source["edges"])
+        positions = {key:(120+i*240,48) for i,key in enumerate(nodes)}
     raster = Image.new("RGB", (width, height), background)
     draw = ImageDraw.Draw(raster)
     font = ImageFont.load_default(size=16)
@@ -194,12 +214,26 @@ def render(source, appearance=None):
                 continue
     svg = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}">',
            f'<rect width="{width}" height="{height}" fill="{background}"/>']
-    for start, end in arrows:
+    if sequence:
+        for x,y in positions.values():
+            svg.append(f'<path d="M{x} 81 V{height-12}" stroke="{secondary}" stroke-dasharray="5 5"/>')
+            for top in range(81,height-12,10):
+                draw.line((x,top,x,top+5),fill=secondary)
+        arrows = [(e["from"],e["to"]) for e in source["edges"]]
+    for index,(start, end) in enumerate(arrows):
         x1, y1 = positions[start]
         x2, y2 = positions[end]
         color = secondary
         direction = 1 if y2 > y1 else -1
-        if y2 != y1:
+        if sequence:
+            y1 = y2 = 125+index*64
+            label = source["edges"][index].get("label","Request")
+            for j,line in enumerate(wrap(label,width=28,max_lines=2,placeholder="...")):
+                ly = y1-28+j*15
+                svg.append(f'<text x="{(x1+x2)//2}" y="{ly}" text-anchor="middle" fill="{ink}" font-family="{family}" font-size="14">{escape(line)}</text>')
+                draw.text(((x1+x2)//2,ly-4),line,font=font,anchor="mm",fill=ink)
+            points = [(x1,y1),(x2,y2)]
+        elif y2 != y1:
             y1 += direction * 33
             y2 -= direction * 37
             mid = (y1 + y2) / 2
@@ -218,6 +252,7 @@ def render(source, appearance=None):
         draw.polygon(tip, fill=color)
     for key, label in nodes.items():
         x,y = positions[key]
+        panel = fills.get(key, colors["panel"])
         svg.append(f'<rect x="{x-100}" y="{y-33}" width="200" height="66" rx="9" fill="{panel}" stroke="{primary}"/>')
         draw.rounded_rectangle((x-100,y-33,x+100,y+33), radius=9, fill=panel, outline=primary, width=1)
         lines = wrap(label, width=20, max_lines=3, placeholder="...")
@@ -311,7 +346,12 @@ def public_result(tenant, job_id, result):
     if not isinstance(body, str):
         return result
     raw = result.get("diagrams")
-    article, rendered = compose(tenant, job_id, body, raw if isinstance(raw, dict) else None)
+    if "diagram_report" in result or (not isinstance(raw,dict) and clean_markdown(body)==body and MARKER not in body):
+        # Reading an ordinary draft must not append a synthetic section that is absent
+        # from the stored version and the improvement preview.
+        article, rendered = clean_markdown(body), []
+    else:
+        article, rendered = compose(tenant, job_id, body, raw if isinstance(raw, dict) else None)
     for match in IMAGE_REF.finditer(article):
         row = lookup(match[3], tenant)
         if row and row["job_id"] == job_id:

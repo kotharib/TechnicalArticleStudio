@@ -214,7 +214,7 @@ def create_draft(tenant, payload):
     return identifier
 
 
-def edit(tenant, identifier, title, body, revision, *, improvement=None, restore=None, outline_order=None):
+def edit(tenant, identifier, title, body, revision, *, improvement=None, restore=None, outline_order=None, selected_changes=None):
     with store.engine.begin() as connection:
         item = store.lock_article(connection, tenant, identifier)
         if not item:
@@ -232,6 +232,8 @@ def edit(tenant, identifier, title, body, revision, *, improvement=None, restore
             proposal = output.get("reader_improvement") or {}
             if proposal.get("status") != "ready" or proposal.get("attempt") != improvement or not proposal.get("changed_blocks"):
                 raise LibraryError("Choose the current improvement preview with proposed changes.")
+            if proposal.get("integrity_checked") is not True:
+                raise LibraryError("Regenerate a preview that passed validation before applying.")
             if proposal.get("instruction"):
                 if proposal.get("integrity_checked") is not True or proposal.get("revision") != revision:
                     raise LibraryError("Choose a Copilot preview that passed its checks for this revision.")
@@ -239,9 +241,20 @@ def edit(tenant, identifier, title, body, revision, *, improvement=None, restore
             else:
                 note["kind"] = "improvement"
             article = diagrams.clean_markdown(proposal["article"])
+            if proposal.get("changes"):
+                import article_improvement
+                from agents.document_editor import is_structure_request
+                try:
+                    article = article_improvement.selected_article(output["article"],proposal["changes"],selected_changes)
+                    article_improvement.validate_revision(output["article"],article,tenant,identifier,connection=connection,
+                        preserve_citations=not bool(proposal.get("instruction") and is_structure_request(proposal["instruction"])))
+                except ValueError as exc:
+                    raise LibraryError(str(exc)) from exc
+                note.update(changes=[c["id"] for c in proposal["changes"] if selected_changes is None or c["id"] in selected_changes],
+                            mode=proposal.get("mode"),attempt=improvement)
             if proposal.get("article_title"):
                 payload["topic"] = proposal["article_title"]
-            extra_assets = proposal.get("media_assets", [])
+            extra_assets = [a for a in proposal.get("media_assets", []) if a.get("image_url") in article]
             if extra_assets:
                 ids = [asset["asset_id"] for asset in extra_assets]
                 rows = connection.execute(select(visuals.MEDIA.c.id).where(
@@ -272,6 +285,16 @@ def edit(tenant, identifier, title, body, revision, *, improvement=None, restore
             article = f"# {title}\n\n{body}".rstrip()
         current = _current_version(item)
         connection.execute(insert(VERSIONS).values(tenant=tenant, job_id=identifier, **current))
+        if improvement:
+            ids = {m[3] for m in diagrams.IMAGE_REF.finditer(article)}
+            rows = connection.execute(select(diagrams.assets).where(_scope(diagrams.assets,tenant,identifier),diagrams.assets.c.id.in_(ids))).mappings()
+            output["diagrams"] = [diagrams.asset_details(row) for row in rows]
+            if any(a.get("action")=="heading" for a in proposal.get("plan",[])):
+                from agents.document_editor import outline
+                before,after = outline(output["article"])[1],outline(article)[1]
+                if len(before)==len(after):
+                    names = {a.title:b.title for a,b in zip(before,after)}
+                    output["diagram_report"] = [{**entry,"section":names.get(entry["section"],entry["section"])} for entry in output.get("diagram_report",[])]
         needs_storytelling_review = "storytelling_review" in output.get("review", {})
         output.update(article=article, version_note=note, review=_manual_review(article, payload["length"],
                       (payload.get("writing") or {}).get("world_class_mode", False)), revision=revision+1,
@@ -281,7 +304,7 @@ def edit(tenant, identifier, title, body, revision, *, improvement=None, restore
                 "findings": ["Run the storytelling quality check for this revision."]}
         output.pop("humanization", None)
         if improvement:
-            report = proposal.get("quality_report", {})
+            report = proposal.get("quality_report", {}) if selected_changes is None or set(selected_changes)=={c["id"] for c in proposal.get("changes",[])} else {}
             output["review"]["reader_experience"] = ReaderExperienceReviewer.review(
                 article, report, output.get("media_assets", []), output.get("diagrams", []))
         for key in ("review_started", "review_status", "review_attempt", "reader_improvement"):

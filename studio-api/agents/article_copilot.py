@@ -63,7 +63,24 @@ class ArticleCopilotAgent:
     def __init__(self, request):
         self.request = request
 
-    def propose(self, article, instruction, target, sources, history, publish, enhance_visuals=None, prepare_linkedin=None, order=None):
+    def propose(self, article, instruction, target, sources, history, publish, enhance_visuals=None, prepare_linkedin=None, order=None, edit_diagram=None):
+        if edit_diagram and re.search(r"\b(diagrams?|mermaid|draw\.?io)\b|move .+ (below|above|beside) ", instruction, re.I):
+            progress = ImprovementProgress(publish, ["Planning diagram", "Rendering preview"])
+            progress.update("Planning diagram")
+            revised, notice = edit_diagram(instruction, target)
+            progress.update("Rendering preview")
+            return self.finished(progress, revised, int(revised != article), notice=notice)
+        if target == "article" and re.search(r"\b(generate|create|add)\b.*\b(lab|tutorial project)\b", instruction, re.I):
+            from practical_labs import PracticalLabAgent
+            stages = ["Planning lab", "Generating lab files", "Validating code"]
+            progress = ImprovementProgress(publish, stages)
+            # File generation and validation repeat. Report activity without implying monotonic percentage.
+            def report(label):
+                if publish({"step": label, "percentage": 0, "eta_seconds": None, "steps": stages}) is False:
+                    from agents.humanization_agent import ImprovementSuperseded
+                    raise ImprovementSuperseded
+            proposed = PracticalLabAgent(self.request).propose(article, instruction, report)
+            return self.finished(progress, proposed, 1, notice="Lab code has not been execution-verified. Review the project before running it.")
         if enhance_visuals and order is None and re.search(r"\b(add|more|improve|create|generate|enhance)\b.*\b(visuals?|images?|graphics?|illustrations?|hero)\b", instruction, re.I):
             return self.visual_proposal(article, instruction, target, enhance_visuals, publish)
         if order is not None or (target == "article" and is_structure_request(instruction)):
@@ -124,7 +141,9 @@ class ArticleCopilotAgent:
                 f"\n\nEditing request:\n{request_context}\n\nSelected-scope excerpts:\n{context}\n\nOriginal paragraph:\n{text}"
             )
             result = self.request(prompt, label="Copilot revision", structured=True, tokens=860)
-            edit = result.get("markdown")
+            edit = result.get("markdown") if isinstance(result,dict) else None
+            if not isinstance(edit,str) or not edit.strip():
+                raise ValueError("The model returned no revised Markdown. Retry this change.")
             if isinstance(edit, str) and edit.strip() != text:
                 edit = edit.strip()
                 if _preserves_facts_markup(text, edit):

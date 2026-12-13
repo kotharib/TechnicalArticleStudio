@@ -10,6 +10,9 @@ from langgraph.graph import END, START, StateGraph
 from sqlalchemy import delete, update
 
 import research
+import section_diagrams
+import article_improvement
+import diagram_studio
 import diagram_rendering
 import publishing
 import reader_engagement
@@ -54,7 +57,7 @@ def chat(prompt, *, structured=False, tokens=1600, target_words=None):
     payload = {"model": MODEL, "stream": True, "think": False, "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
                "options": {"num_ctx": context_budget(), "num_predict": tokens, "temperature": 0.35}}
     if structured:
-        payload["format"] = "json"
+        payload["format"] = structured if isinstance(structured,dict) else "json"
     if target_words:
         payload["options"]["stop"] = ["<END_SECTION>"]
     timeout = httpx.Timeout(float(os.getenv("STUDIO_MODEL_TIMEOUT", "480")), connect=10)
@@ -109,6 +112,7 @@ class State(TypedDict, total=False):
     humanization: dict
     review: dict
     seo: dict
+    diagram_report: list[dict]
     diagrams: list[dict]
     media_assets: list[dict]
     derivatives: dict
@@ -243,26 +247,13 @@ def writer_agent(state):
 
     def render():
         manager.phase(ArticleState.DIAGRAM_GENERATION)
-        draft = service.composer.assemble(outline, sections, samples)
-        draft = reader_experience.format_article(draft, storyboard.prompts.concepts, cues,
-                                                extra_cues=IndianStorytellingEngine.EXTRA_CUES)
-        architecture = next(section for section in sections if section["plan"]["required_diagrams"])
-        try:
-            plan = diagram_agent({**state, "article": service.composer.section_body(architecture)})
-        except Resumable:
-            logging.exception("Diagram planning failed for %s", state["job_id"])
-            plan = None
         brand = storyboard.brand
         appearance = {"palette": brand.palette, "family": brand.family}
-        article, figures = diagram_rendering.compose(state["tenant"], state["job_id"], draft, plan, appearance)
-        if not figures and storyboard.prompts.connections:
-            links = storyboard.prompts.connections
-            fallback = {"nodes": [{"id": str(index), "label": label} for index, label in
-                                  enumerate(dict.fromkeys(name for pair in links for name in pair))]}
-            ids = {node["label"]: node["id"] for node in fallback["nodes"]}
-            fallback["edges"] = [{"from": ids[start], "to": ids[end]} for start, end in links]
-            article, figures = diagram_rendering.compose(state["tenant"], state["job_id"], draft, fallback, appearance)
-        return {"article": article, "diagrams": figures}
+        figures, assets, report = section_diagrams.generate(state, sections, service, appearance, diagram_agent)
+        draft = service.composer.assemble(outline, sections, samples, figures)
+        article = reader_experience.format_article(draft, storyboard.prompts.concepts, cues,
+                                                  extra_cues=IndianStorytellingEngine.EXTRA_CUES)
+        return {"article": diagram_rendering.clean_markdown(article), "diagrams": assets,"diagram_report":report}
 
     rendered = manager.once("diagrams", render)
     if manager.get("references") is None:
@@ -271,7 +262,7 @@ def writer_agent(state):
     if manager.get("composition") is None:
         manager.phase(ArticleState.COMPOSING)
     article = manager.once("composition", lambda: service.composer.add_references(rendered["article"], references))
-    return {"article": visuals.inject(article, media), "diagrams": rendered["diagrams"], "media_assets": media, "style_signature": style["signature"],
+    return {"article": visuals.inject(article, media), "diagram_report":rendered.get("diagram_report",[]), "diagrams": rendered["diagrams"], "media_assets": media, "style_signature": style["signature"],
             "series": outline["sections"] if state["spec"]["series"] else []}
 
 
@@ -496,7 +487,7 @@ def save_improvement(tenant, identifier, revision, attempt, values):
         item = store.lock_article(connection, tenant, identifier)
         result = (item["result"] or {}) if item else {}
         pending = result.get("reader_improvement") or {}
-        if (result.get("revision", 0) != revision or pending.get("attempt") != attempt or
+        if (result.get("revision", 0) != revision or pending.get("attempt") != attempt or pending.get("status")!="running" or
                 store.article_state(connection, tenant, identifier) in {"archived", "deleted"}):
             return False
         connection.execute(update(store.jobs).where(store.jobs.c.tenant == tenant, store.jobs.c.id == identifier)
@@ -531,7 +522,11 @@ def improve_revision(tenant, identifier, revision, attempt, options):
         def publish(progress):
             return save_improvement(tenant, identifier, revision, attempt, {"progress": progress})
 
-        if pending.get("instruction"):
+        mode = pending.get("mode") or article_improvement.route(pending.get("instruction",""),pending.get("target","article"))
+        if mode:
+            proposal = article_improvement.ArticleImprovementOrchestrator(tenant,identifier,item,continuation.request,
+                lambda values:save_improvement(tenant,identifier,revision,attempt,values),assess).run(mode,options)
+        elif pending.get("instruction"):
             from article_library import list_versions
 
             recent = list_versions(tenant, identifier, item, limit=7)
@@ -539,6 +534,7 @@ def improve_revision(tenant, identifier, revision, attempt, options):
             proposal = ArticleCopilotAgent(continuation.request).propose(
                 result["article"], pending["instruction"], pending["target"], result.get("sources", []),
                 list(reversed(history)), publish,
+                edit_diagram=lambda instruction, scope: diagram_studio.copilot(tenant, identifier, item, instruction, scope),
                 enhance_visuals=lambda article, instruction, target: copilot_visuals(
                     tenant, identifier, attempt, item, article, instruction, target),
                 prepare_linkedin=lambda article: publishing.prepare_copy(
@@ -546,14 +542,17 @@ def improve_revision(tenant, identifier, revision, attempt, options):
         else:
             proposal = HumanizationAgent(continuation.request, writing.get("tone", "")).proposal(
                 result["article"], options, publish, assess)
+        from agents.document_editor import is_structure_request
+        proposal = article_improvement.finalize(result["article"],proposal,tenant,identifier,
+            structural=bool(pending.get("instruction") and is_structure_request(pending["instruction"])))
         baseline = reader_experience.quality_report(result.get("review", {}).get("scores", {}))
-        save_improvement(tenant, identifier, revision, attempt, {**proposal, "status": "ready",
-            "previous_quality_report": baseline})
+        save_improvement(tenant, identifier, revision, attempt, {"previous_quality_report":baseline, **proposal})
     except ImprovementSuperseded:
         return
-    except Exception:
+    except Exception as exc:
         logging.exception("Article improvement failed for %s", identifier)
-        save_improvement(tenant, identifier, revision, attempt, {"status": "failed"})
+        save_improvement(tenant, identifier, revision, attempt, {"status": "failed", "outcome":"FAILED",
+            "notice":str(exc)[:240] if isinstance(exc,ValueError) else "An improvement service failed. Your original article is unchanged. Resume to retry unfinished work."})
 
 
 def copilot_visuals(tenant, identifier, attempt, item, article, instruction, target):
@@ -593,9 +592,23 @@ def seo_agent(state):
     return {"seo": seo}
 
 
+def diagram_schema():
+    def record(fields, required):
+        return {"type":"object","properties":fields,"required":required}
+    text = {"type":"string"}
+    node = record({"id":text,"label":text,"x":{"type":"number"},"y":{"type":"number"}},["id","label"])
+    edge = record({"from":text,"to":text,"label":text},["from","to"])
+    return record({"title":text,"alt":text,"kind":{"enum":["flowchart","sequence"]},
+                   "nodes":{"type":"array","minItems":2,"maxItems":10,"items":node},
+                   "edges":{"type":"array","minItems":1,"maxItems":18,"items":edge}},
+                  ["title","alt","nodes","edges"])
+
+
 def diagram_agent(state):
-    excerpt = state["article"][:4200]
-    return ContinuationManager(chat).request(f"Plan one useful architecture diagram from the article below. JSON only: title, alt (one sentence describing the relationships), nodes (array of 3 to 10 objects with id and short label), and edges (array of objects with keys from and to containing a node id). Keep it legible and preserve only components and flows described in the article.\n\n{excerpt}", label="Diagram planning", structured=True, tokens=950)
+    excerpt = state["article"][:18000]
+    if state.get("instruction"):
+        excerpt += "\nEditing instruction: "+state["instruction"]+"\nCurrent components: "+json.dumps({k:state.get("previous",{}).get(k) for k in ("nodes","edges")})
+    return ContinuationManager(chat).request(f"Plan one useful architecture diagram from the article below. JSON only: title, alt (one sentence describing the relationships), nodes (array of 3 to 10 objects with id and short label), and edges (array of objects with keys from and to containing a node id). For sequence diagrams set kind to sequence and supply a short label on each edge in chronological order. Represent only documented dependencies, security boundaries, deployment and data flow. Use exact service names. For layout instructions supply numeric x and y on each node (top-left coordinates, 200 by 66 boxes, 0 to 3000). Keep labels short.\n\n{excerpt}", label="Diagram planning", structured=diagram_schema(), tokens=950)
 
 
 def social_agent(state):
@@ -653,7 +666,10 @@ def run_job(tenant, job_id):
             manager.phase(ArticleState.DRAFT)
         job = store.get_job(tenant, job_id)
         result = graph.invoke({"tenant": tenant, "job_id": job_id, "spec": job["input"], "manager": manager})
-        fields = ("sources", "synthesis", "article", "humanization", "review", "seo", "diagrams", "media_assets", "derivatives", "series", "style_signature", "warnings")
+        result["diagram_report"] = section_diagrams.inspect_revision(result,tenant,job_id)
+        if any(entry["status"]=="failed" for entry in result["diagram_report"]):
+            result["warnings"] = [*result.get("warnings",[]),"One or more planned diagrams need editorial attention."]
+        fields = ("sources", "synthesis", "article", "humanization", "review", "seo", "diagrams", "diagram_report", "media_assets", "derivatives", "series", "style_signature", "warnings")
         store.transition(tenant, job_id, "ready", result={field: result[field] for field in fields})
     except Resumable as exc:
         logging.warning("Studio run paused: %s (%s)", job_id, exc)

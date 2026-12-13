@@ -15,10 +15,11 @@ type EditSpan = {before_line:number;after_line:number;before:string[];after:stri
 type Version = VersionHeader & {article:string;changes?:EditSpan[]};
 type VersionList = {versions:VersionHeader[];has_more:boolean;current:number};
 type Proposal = {
-  status:"idle"|"running"|"ready"|"failed"; instruction?:string; target_label?:string;
+  status:"idle"|"running"|"ready"|"failed"|"no_changes"|"rejected"; instruction?:string; target_label?:string;
   progress?:ImprovementProgress; article?:string; attempt?:string; revision?:number;
   changed_blocks?:number; rejected_blocks?:number; integrity_checked?:boolean;
   notice?:string;
+  diagrams?:RenderedDiagram[];media_assets?:VisualAsset[];
   channel_copy?:{title:string;body:string};
 };
 const versionLabel = (revision:number)=>"Version "+(revision+1);
@@ -29,6 +30,7 @@ const quickActions = [
   ["Add Humour","Add occasional light, professional technology humour."],
   ["Improve Visuals","Add more branded visuals to support this article."],
   ["Create Executive Summary","Add an executive summary near the top."],
+  ["Generate Practical Lab","Create a beginner practical lab with downloadable project files."],
   ["Optimize for LinkedIn","Prepare a LinkedIn version of this article."],
   ["Improve Formatting","Improve formatting with bullets, selective bold, and helpful callouts."],
   ["Simplify Technical Language","Simplify the technical language and reduce jargon."],
@@ -41,6 +43,8 @@ export function ArticleCopilot({id,revision,diagrams,media}:{id:string;revision:
   const [selected,setSelected]=useState("");
   const [instruction,setInstruction]=useState("");
   const [copyStatus,setCopyStatus]=useState("");
+  const [saved,setSaved]=useState(false);
+  const [refreshError,setRefreshError]=useState("");
   const client=useQueryClient();
   const path="jobs/"+id;
   const activeKey=["article-improvement",id,revision];
@@ -54,15 +58,17 @@ export function ArticleCopilot({id,revision,diagrams,media}:{id:string;revision:
   });
   const apply=useMutation({
     mutationFn:(attempt:string)=>request(path+"/improve","PUT",{attempt,revision}),
-    onSuccess:()=>{
-      dialog.current?.close();
-      client.invalidateQueries({queryKey:["run",id]});
-      client.invalidateQueries({queryKey:["runs"]});
-      client.invalidateQueries({queryKey:["publications"]});
-      client.invalidateQueries({queryKey:["article-versions",id]});
-      client.removeQueries({queryKey:activeKey});
-    },
+    onSuccess:async()=>{setSaved(true);await refreshSaved();},
   });
+  async function refreshSaved() {
+    setRefreshError("");
+    try {
+      await client.invalidateQueries({queryKey:["run",id]},{throwOnError:true});
+      await Promise.all([client.invalidateQueries({queryKey:["runs"]}),client.invalidateQueries({queryKey:["publications"]}),
+        client.invalidateQueries({queryKey:["article-versions",id]})]);
+      dialog.current?.close();client.removeQueries({queryKey:activeKey});
+    } catch {setRefreshError("Revision saved, but the article could not be refreshed. Retry loading the saved article.");}
+  }
   const choices=scope==="section" ? targets.data?.sections : targets.data?.paragraphs;
   const target=scope==="article"?"article":selected;
   const current=result.data;
@@ -109,10 +115,11 @@ export function ArticleCopilot({id,revision,diagrams,media}:{id:string;revision:
           onChange={event=>setInstruction(event.target.value)}
           placeholder="Make this easier to scan and add a short example."/></label>
         <div className="actions">
-          <Button disabled={!instruction.trim()||!target||running||start.isPending||apply.isPending||targets.isPending||
+          <Button disabled={saved||!instruction.trim()||!target||running||start.isPending||apply.isPending||targets.isPending||
             result.isPending||targets.data?.revision!==revision}>Generate preview</Button>
         </div>
         {error&&<p className="error" role="alert">{error.message}</p>}
+        {refreshError&&<div role="alert"><p>{refreshError}</p><Button type="button" onClick={()=>void refreshSaved()}>Reload saved article</Button></div>}
         {running&&!copilot&&<p role="status">A preset improvement is already running for this article.</p>}
         {copilot?.instruction&&<div className="copilot-request">
           <strong>{copilot.target_label}</strong><p>{copilot.instruction}</p>
@@ -120,6 +127,7 @@ export function ArticleCopilot({id,revision,diagrams,media}:{id:string;revision:
         {copilot?.progress&&copilot.status!=="failed"&&<ImprovementTracker progress={copilot.progress}
           running={copilot.status==="running"} label="Copilot edit"/>}
         {copilot?.status==="failed"&&<p className="error" role="alert">Copilot couldn’t complete this request. Try a narrower target or a more specific instruction.</p>}
+        {copilot?.status==="no_changes"&&<p role="status">NO_CHANGES: {copilot.notice||"No safe, meaningful edits were produced."}</p>}
         {copilot?.status==="ready"&&<>
           {copilot.notice&&<p role="status" className="muted">{copilot.notice}</p>}
           {copilot.rejected_blocks? <p className="muted">{copilot.rejected_blocks} proposed change{copilot.rejected_blocks===1?"":"s"} omitted after checking facts and citations.</p>:null}
@@ -134,8 +142,8 @@ export function ArticleCopilot({id,revision,diagrams,media}:{id:string;revision:
           {copilot.changed_blocks&&copilot.article&&copilot.integrity_checked&&copilot.attempt ? <section aria-label="Copilot proposal">
             <h3>Proposed revision</h3>
             <p className="muted">{copilot.changed_blocks} changed text {copilot.changed_blocks===1?"block":"blocks"}. Applying creates a new version and clears editorial approval.</p>
-            <div className="markdown improvement-preview"><ArticleMarkdown content={copilot.article} diagrams={diagrams} media={media}/></div>
-            <div className="actions"><Button type="button" disabled={apply.isPending||copilot.revision!==revision}
+            <div className="markdown improvement-preview"><ArticleMarkdown content={copilot.article} diagrams={copilot.diagrams??diagrams} media={[...media,...(copilot.media_assets??[])]}/></div>
+            <div className="actions"><Button type="button" disabled={saved||apply.isPending||copilot.revision!==revision}
               onClick={()=>apply.mutate(copilot.attempt!)}>Apply Copilot revision</Button></div>
           </section>:!copilot.channel_copy&&!copilot.notice&&<p className="muted">Copilot found no edits it could apply while preserving facts and citations.</p>}
         </>}

@@ -88,3 +88,69 @@ def test_publish_payloads_receive_images_not_source(monkeypatch, platform):
         assert f"https://studio.example/api/public-diagrams/{identifier}.png" in serialized and published_assets
     else:
         assert "https://assets.example/rendered.png" in serialized
+
+@pytest.mark.parametrize("topic,fmt", [("Azure enterprise architecture","drawio"),(".NET services","drawio"),
+                                       ("Agentic AI","mermaid"),("RAG pipeline","mermaid"),("React component architecture","mermaid")])
+def test_architecture_formats_round_trip(topic, fmt):
+    import architecture_formats as formats
+    graph = formats.prepare(GRAPH, "auto", topic)
+    assert graph["diagram_format"] == fmt
+    restored = formats.decode(graph["diagram_source"],fmt)
+    assert [node["label"] for node in restored["nodes"]] == ["Client","API"]
+    assert restored["edges"] == graph["edges"]
+    svg, png = diagrams.render(graph)
+    assert b"Client" in svg and png.startswith(b"\x89PNG")
+
+
+def test_sequence_messages_in_source_and_render():
+    import architecture_formats as formats
+    graph = formats.prepare({**GRAPH,"kind":"sequence","edges":[{"from":"a","to":"b","label":"Send request"}]},"mermaid","API")
+    assert formats.decode(graph["diagram_source"],"mermaid")["kind"] == "sequence"
+    assert b"Send request" in diagrams.render(graph)[0]
+
+
+@pytest.mark.parametrize("raw,fmt", [
+    ('<!DOCTYPE graph><mxGraphModel/>',"drawio"),
+    ('<mxfile><diagram/><diagram/></mxfile>',"drawio"),
+    ('flowchart TD\nA["Client"]\nB["API"]\nA --> Missing',"mermaid"),
+    ('flowchart TD\nclick A "url"',"mermaid"),
+])
+def test_reject_invalid_diagram_studio_source(raw,fmt):
+    import architecture_formats as formats
+    with pytest.raises(ValueError):
+        formats.decode(raw,fmt)
+
+
+def test_diagram_preview_edit_replace_and_restore(tmp_path,monkeypatch):
+    import diagram_studio
+    engine = create_engine(f"sqlite:///{tmp_path / 'editing.sqlite3'}")
+    monkeypatch.setattr(store,"engine",engine)
+    monkeypatch.setattr(app,"redis",None)
+    monkeypatch.setattr(app.workflow,"diagram_agent",lambda state: GRAPH)
+    monkeypatch.setenv("STUDIO_DIAGRAM_EDITOR_KEY","fixture-editor-credential")
+    headers = {"X-Studio-Editor-Key":"fixture-editor-credential"}
+    with TestClient(app.app,headers={"X-Studio-Key":app.TOKEN}) as client:
+        tenant = app.TENANT
+        job = store.create_job(tenant,{"topic":"Azure architecture","length":1500})
+        article,assets = diagrams.compose(tenant,job,"## Architecture\n\nClient calls the API.",GRAPH)
+        store.transition(tenant,job,"ready",result={"article":article,"diagrams":assets,"review":{},"derivatives":{}})
+        path = f"/v1/jobs/{job}"
+        def preview(**kwargs):
+            response = client.post(path+"/diagram-preview",json={"revision":0,"target":assets[0]["id"],**kwargs})
+            assert response.status_code==200,response.text
+            return response.json()
+        first = preview()
+        xml = client.get("/v1/diagrams/"+first["asset"]["id"]+"/source",headers=headers).text
+        changed = preview(action="edit",format="drawio",source=xml.replace('value="API"','value="Orders API"').replace('x="80"','x="220"'),base=first["asset"]["id"])
+        assert b"Orders API" in client.get(changed["asset"]["rendered_image_url"].replace("/api/studio","/v1")).content
+        assert "<mxGraphModel" not in str(changed)
+        assert store.get_job(tenant,job)["result"]["article"]==article
+        copy, _ = diagram_studio.copilot(tenant,job,store.get_job(tenant,job),"Convert the diagram to Draw.io","article")
+        assert assets[0]["id"] not in copy
+        saved = client.put(path+"/article",json={"revision":0,"title":"Azure architecture","body":changed["article"]})
+        assert saved.status_code==200,saved.text
+        assert client.post(path+"/diagram-preview",json={"revision":0}).status_code==409
+        import article_library
+        article_library.edit(tenant,job,None,None,1,restore=0)
+        assert article==store.get_job(tenant,job)["result"]["article"]
+    engine.dispose()
